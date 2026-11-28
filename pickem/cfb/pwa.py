@@ -94,9 +94,11 @@ def push_subscription(request):
     if not public_key():
         return JsonResponse({"error": "Weekly alerts are unavailable."}, status=503)
     device, _ = PushSubscription.objects.get_or_create(
-        endpoint=endpoint, defaults={"user": request.user, "p256dh": keys["p256dh"], "auth": keys["auth"]}
+        endpoint=endpoint, defaults={"user": request.user, "p256dh": keys["p256dh"], "auth": keys["auth"],
+                                     "remind_day": True, "remind_hours": True}
     )
     if (device.user_id, device.p256dh, device.auth) != (request.user.pk, keys["p256dh"], keys["auth"]):
         return JsonResponse({"error": "Please renew this browser subscription."}, status=409)
     request.session[SESSION_DEVICE] = device.pk
-    return JsonResponse({"enabled": True})
+    return JsonResponse({"enabled": True, "remind_day": device.remind_day,
+                         "remind_hours": device.remind_hours})

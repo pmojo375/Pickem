@@ -75,6 +75,35 @@ class WeeklyPushTests(TestCase):
         self.assertEqual(self.api("enable", keys={"p256dh": "invalid"}).status_code, 400)
         self.assertFalse(PushSubscription.objects.exists())
 
+    def test_new_subscription_enables_reminders_and_preserves_opt_out(self):
+        self.client.force_login(self.member)
+        result = self.api("enable").json()
+        self.assertTrue(result["remind_day"])
+        self.assertTrue(result["remind_hours"])
+        self.api("preferences", remind_day=False, remind_hours=True)
+        result = self.api("enable").json()
+        self.assertFalse(result["remind_day"])
+        self.assertTrue(result["remind_hours"])
+
+    @patch("cfb.services.weekly_push.webpush")
+    def test_three_hour_reminder_sent_once_to_incomplete_opted_in_member(self, send):
+        from .services.slate_alerts import queue_slate_events
+        device = self.device(self.member, self.endpoint)
+        device.remind_hours = True
+        device.save(update_fields=["remind_hours"])
+        now = timezone.now()
+        self.game.kickoff = now + timedelta(hours=2)
+        self.game.save(update_fields=["kickoff"])
+        LeagueGame.objects.create(league=self.league, game=self.game)
+        # Keep the fixture's game in the slate even when the test runs near midnight.
+        with patch("cfb.services.slate_alerts.slate_games", return_value=LeagueGame.objects.filter(league=self.league)):
+            for _ in range(2):
+                queue_slate_events(self.league, self.week, [device], now)
+                deliver_pending_pushes()
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(WeeklyPickPush.objects.get().event, "remind_hours")
+        self.assertIsNone(WeeklyPickPush.objects.get().next_attempt_at)
+
     @patch("cfb.services.weekly_push.webpush")
     def test_completed_picks_suppress_queued_reminder(self, send):
         from .models import Pick
