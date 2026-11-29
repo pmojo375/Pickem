@@ -23,19 +23,20 @@ let showing = Promise.resolve();
 self.addEventListener("push", event => {
     const data = event.data ? event.data.json() : {};
     showing = showing.catch(() => {}).then(async () => {
-        let results = {};
-        if (data.group) {
-            const [previous] = await self.registration.getNotifications({tag: data.group});
-            results = previous?.data?.results || {};
-            results[data.game] = data.body;
+        const tag = data.group || data.tag;
+        let latest = data;
+        if (data.version || data.group) {
+            const [current] = await self.registration.getNotifications({tag});
+            if (current?.data?.version >= (data.version || 0)) {
+                // A retried push still needs a visible notification. Keep the newer final on screen.
+                latest = { title: current.title, body: current.body, ...current.data };
+            }
         }
-        const scores = Object.values(results);
-        const title = scores.length ? data.title + " · " + scores.length + (scores.length === 1 ? " game final" : " games final") : data.title;
-        await self.registration.showNotification(title || "BigPicks", {
-        body: scores.length ? scores.join("\n") : data.body || "Your league’s picks are ready.",
-        icon: "{% static 'pwa/icon-192.png' %}",
-        tag: data.group || data.tag,
-        data: { url: data.url || "/picks/", results }
+        await self.registration.showNotification(latest.title || "BigPicks", {
+            body: latest.body || "Your league’s picks are ready.",
+            icon: "{% static 'pwa/icon-192.png' %}",
+            tag,
+            data: { url: latest.url || "/picks/", version: latest.version }
         });
     });
     event.waitUntil(showing);

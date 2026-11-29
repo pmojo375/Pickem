@@ -79,7 +79,10 @@ def deliver_one(push_id, week, session):
             push.next_attempt_at = None
             push.save(update_fields=["next_attempt_at"])
             return
-        send_payload(push, push.payload, push.expires_at, session)
+        payload = push.payload
+        if push.event.startswith("final-"):
+            payload = {**payload, "version": push.pk}
+        send_payload(push, payload, push.expires_at, session)
         return
     if not week or week.pk != push.week_id:
         push.delete()
