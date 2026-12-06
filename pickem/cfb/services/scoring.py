@@ -5,6 +5,7 @@ Handles complex scoring logic including ATS with/without hooks, straight-up pick
 import copy
 import logging
 from decimal import Decimal, InvalidOperation
+from itertools import groupby
 from typing import Tuple, Optional, List, Dict
 
 from django.db import transaction
@@ -945,6 +946,111 @@ def _game_counts_now(game: Game, now) -> bool:
     return game.kickoff <= now
 
 
+def score_week_slate(league, league_games, member_ids, league_rules, now):
+    """Grade one snapshot of a league slate for every active member."""
+    league_game_by_game = {lg.game_id: lg for lg in league_games}
+    rows = {
+        user_id: {
+            "points": 0,
+            "correct": 0,
+            "incorrect": 0,
+            "ties": 0,
+            "correct_key": 0,
+            "final_correct": 0,
+            "final_incorrect": 0,
+            "final_ties": 0,
+            "official_points": 0,
+            "final_picks": {},
+            "official_correct_key": 0,
+            "official_tiebreak_abs_diff": None,
+            "tiebreak_abs_diff": None,
+            "tb_pick_id": None,
+        }
+        for user_id in member_ids
+    }
+    simulated_games = {}
+
+    picks = Pick.objects.filter(
+        league=league,
+        game_id__in=league_game_by_game,
+        user_id__in=member_ids,
+    )
+
+    for pick in picks:
+        row = rows[pick.user_id]
+        game = league_game_by_game[pick.game_id].game
+        if (
+            league_rules.tiebreaker == 2
+            and pick.is_total_points_game
+            and pick.points_guess is not None
+            and (row["tb_pick_id"] is None or pick.id < row["tb_pick_id"])
+            and _game_has_score(game)
+        ):
+            actual = game.home_score + game.away_score
+            row["tb_pick_id"] = pick.id
+            row["tiebreak_abs_diff"] = abs(pick.points_guess - actual)
+
+        if not _game_counts_now(game, now):
+            continue
+
+        simulated = simulated_games.get(game.id)
+        if simulated is None:
+            simulated = copy.copy(game)
+            simulated.is_final = True
+            simulated_games[game.id] = simulated
+
+        result = is_pick_correct(
+            pick,
+            simulated,
+            league_rules,
+            league_game=league_game_by_game.get(game.id),
+        )
+        if game.is_final:
+            row["final_picks"][game.pk] = (pick.picked_team_id, result)
+            if league_rules.tiebreaker == 2 and pick.is_total_points_game and pick.points_guess is not None:
+                row["official_tiebreak_abs_diff"] = abs(pick.points_guess - (game.home_score + game.away_score))
+            if result is True:
+                row["official_points"] += calculate_pick_points(pick, True, league_rules)
+                if pick.is_key_pick:
+                    row["official_correct_key"] += 1
+                row["final_correct"] += 1
+            elif result is False:
+                row["final_incorrect"] += 1
+            else:
+                row["final_ties"] += 1
+
+        if result is True:
+            row["correct"] += 1
+            row["points"] += calculate_pick_points(pick, True, league_rules)
+            if pick.is_key_pick:
+                row["correct_key"] += 1
+        elif result is False:
+            row["incorrect"] += 1
+        else:
+            row["ties"] += 1
+
+    return rows
+
+
+def official_week_places(rows, league_rules):
+    """Final-only places in standings order, with shared ranks after tiebreaks."""
+    def official_sort_key(user_id):
+        row = rows[user_id]
+        return (row["official_points"], _tiebreak_cascade(
+            league_rules, correct=row["final_correct"],
+            correct_key=row["official_correct_key"],
+            tiebreak_abs_diff=row["official_tiebreak_abs_diff"],
+        ))
+
+    places = {}
+    for _, tied_members in groupby(sorted(rows, key=official_sort_key, reverse=True), key=official_sort_key):
+        members = list(tied_members)
+        place = (_ordinal(len(places) + 1), len(members) > 1)
+        for user_id in members:
+            places[user_id] = place
+    return places
+
+
 def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Optional[dict]:
     """
     This user's week rank and points if every started game ended at the current score.
@@ -992,97 +1098,8 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
     if not any_scoreable:
         return None
 
-    league_rules = LeagueRules.objects.filter(league=league, season=week.season).first()
-    if league_rules is None:
-        league_rules = LeagueRules(
-            against_the_spread_enabled=True,
-            force_hooks=False,
-            points_per_correct_pick=1,
-            key_pick_extra_points=1,
-            key_picks_enabled=True,
-            tiebreaker=0,
-        )
-
-    league_game_by_game = {lg.game_id: lg for lg in league_games}
-    rows = {
-        user_id: {
-            "points": 0,
-            "correct": 0,
-            "incorrect": 0,
-            "ties": 0,
-            "correct_key": 0,
-            "final_correct": 0,
-            "final_incorrect": 0,
-            "final_ties": 0,
-            "official_points": 0,
-            "official_correct_key": 0,
-            "official_tiebreak_abs_diff": None,
-            "tiebreak_abs_diff": None,
-            "tb_pick_id": None,
-        }
-        for user_id in member_ids
-    }
-    simulated_games = {}
-
-    picks = Pick.objects.filter(
-        league=league,
-        game_id__in=league_game_by_game,
-        user_id__in=member_ids,
-    ).select_related("game")
-
-    for pick in picks:
-        row = rows.get(pick.user_id)
-        if row is None:
-            continue
-        game = pick.game
-        if (
-            league_rules.tiebreaker == 2
-            and pick.is_total_points_game
-            and pick.points_guess is not None
-            and (row["tb_pick_id"] is None or pick.id < row["tb_pick_id"])
-            and _game_has_score(game)
-        ):
-            actual = game.home_score + game.away_score
-            row["tb_pick_id"] = pick.id
-            row["tiebreak_abs_diff"] = abs(pick.points_guess - actual)
-
-        if not _game_counts_now(game, now):
-            continue
-
-        simulated = simulated_games.get(game.id)
-        if simulated is None:
-            simulated = copy.copy(game)
-            simulated.is_final = True
-            simulated_games[game.id] = simulated
-
-        result = is_pick_correct(
-            pick,
-            simulated,
-            league_rules,
-            league_game=league_game_by_game.get(game.id),
-        )
-        if game.is_final:
-            if league_rules.tiebreaker == 2 and pick.is_total_points_game and pick.points_guess is not None:
-                row["official_tiebreak_abs_diff"] = abs(pick.points_guess - (game.home_score + game.away_score))
-            if result is True:
-                row["official_points"] += calculate_pick_points(pick, True, league_rules)
-                if pick.is_key_pick:
-                    row["official_correct_key"] += 1
-                row["final_correct"] += 1
-            elif result is False:
-                row["final_incorrect"] += 1
-            else:
-                row["final_ties"] += 1
-
-        if result is True:
-            row["correct"] += 1
-            row["points"] += calculate_pick_points(pick, True, league_rules)
-            if pick.is_key_pick:
-                row["correct_key"] += 1
-        elif result is False:
-            row["incorrect"] += 1
-        else:
-            row["ties"] += 1
+    league_rules = LeagueRules.objects.filter(league=league, season=week.season).first() or LeagueRules()
+    rows = score_week_slate(league, league_games, member_ids, league_rules, now)
 
     def sort_key(user_id):
         row = rows[user_id]
@@ -1107,21 +1124,11 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
         rank_by_user[user_id] = current_rank
         previous_key = key
 
-    def official_sort_key(user_id):
-        row = rows[user_id]
-        return (row["official_points"], _tiebreak_cascade(
-            league_rules, correct=row["final_correct"],
-            correct_key=row["official_correct_key"],
-            tiebreak_abs_diff=row["official_tiebreak_abs_diff"],
-        ))
-
-    official_rank = 1 + sum(
-        official_sort_key(uid) > official_sort_key(user.id) for uid in member_ids
-    )
+    places = official_week_places(rows, league_rules)
     mine = rows[user.id]
     # Compare official points with the nearest competitor in the official
     # standings, not with a projected total from games still in progress.
-    official_ordered = sorted(member_ids, key=official_sort_key, reverse=True)
+    official_ordered = list(places)
     official_position = official_ordered.index(user.id)
     if len(official_ordered) == 1:
         official_gap = 0
@@ -1148,7 +1155,7 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
         "official_record": f'{mine["final_correct"]}-{mine["final_incorrect"]}',
         "official_gap": official_gap,
         "official_gap_direction": official_gap_direction,
-        "official_rank_label": _ordinal(official_rank),
+        "official_rank_label": places[user.id][0],
         "points_behind": behind if behind > 0 else None,
         "correct": mine["correct"],
         "incorrect": mine["incorrect"],
