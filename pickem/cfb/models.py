@@ -676,6 +676,11 @@ class MemberSeason(models.Model):
     rank_with_drops = models.PositiveIntegerField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    def display_rank(self, league_rules, show_full_standings=False):
+        if not show_full_standings and league_rules and league_rules.drop_weeks > 0:
+            return self.rank_with_drops or self.rank
+        return self.rank
+
     class Meta:
         unique_together = ("league", "season", "user")
         indexes = [models.Index(fields=["league", "season"]), models.Index(fields=["league", "points"])]
