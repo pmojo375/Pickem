@@ -86,6 +86,23 @@ def _situation_down_and_distance(competition, is_final: bool) -> tuple[str, str]
     return "", ""
 
 
+def _matches_team(team, competitor):
+    """Match a stored team to ESPN, including older rows without an ESPN ID."""
+    details = competitor.get("team") or {}
+    espn_id = details.get("id") or competitor.get("id")
+    if team.espn_id and espn_id:
+        return str(team.espn_id) == str(espn_id)
+
+    names = {str(details.get(key) or "").strip().casefold()
+             for key in ("location", "displayName", "shortDisplayName")}
+    name = team.name.strip().casefold()
+    abbreviation = (team.abbreviation or "").strip().casefold()
+    if name and name in names:
+        return True
+    feed_abbreviation = (details.get("abbreviation") or "").strip().casefold()
+    return bool(abbreviation and abbreviation == feed_abbreviation)
+
+
 def _apply_event_to_game(game: Game, event: dict) -> bool:
     """Update a Game from an ESPN scoreboard event. Returns True if applied."""
     status = event.get("status", {})
@@ -102,16 +119,15 @@ def _apply_event_to_game(game: Game, event: dict) -> bool:
     competition = competitions[0]
     competitors = competition.get("competitors", [])
 
-    home_competitor = None
-    away_competitor = None
-    for competitor in competitors:
-        if competitor.get("homeAway") == "home":
-            home_competitor = competitor
-        elif competitor.get("homeAway") == "away":
-            away_competitor = competitor
-
-    if not home_competitor or not away_competitor:
+    if len(competitors) != 2:
         return False
+    first, second = competitors
+    assignments = [(home, away) for home, away in ((first, second), (second, first))
+                   if _matches_team(game.home_team, home) and _matches_team(game.away_team, away)]
+    if len(assignments) != 1:
+        logger.warning("Cannot match ESPN competitors to teams for game %s", game.pk)
+        return False
+    home_competitor, away_competitor = assignments[0]
 
     def _parse_score(raw) -> int:
         # ESPN often sends "" for a true 0 before the first points.
@@ -132,6 +148,11 @@ def _apply_event_to_game(game: Game, event: dict) -> bool:
     clock = status.get("displayClock", "")
     possession = _possession_side(competition, home_competitor, away_competitor, is_final)
     down_distance_text, ball_on = _situation_down_and_distance(competition, is_final)
+
+    if home_competitor.get("homeAway") == "away" and (
+        getattr(game, "home_score", None) is None or (is_final and not getattr(game, "is_final", False))
+    ):
+        logger.warning("ESPN and BigPicks disagree on the designated home team for game %s", game.pk)
 
     game.home_score = home_score
     game.away_score = away_score

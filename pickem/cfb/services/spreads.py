@@ -61,3 +61,17 @@ def get_spread_to_lock(
         spread_to_use = game_spreads.last()
 
     return spread_to_use, lock_target_date
+
+
+def find_spread_match(games, home_name, away_name):
+    """Return the game and whether CFBD quotes the line from the opposite side."""
+    direct = games.filter(home_team__name__iexact=home_name, away_team__name__iexact=away_name).first()
+    if direct:
+        return direct, False
+    reverse = games.filter(home_team__name__iexact=away_name, away_team__name__iexact=home_name).first()
+    return reverse, reverse is not None
+
+
+def reverse_spread_sides(line):
+    for home, away in (("home_spread", "away_spread"), ("home_spread_open", "away_spread_open")):
+        line[home], line[away] = line[away], line[home]

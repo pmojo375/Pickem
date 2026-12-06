@@ -154,6 +154,12 @@ class Command(BaseCommand):
                 week=week_obj
             ).first()
 
+            if not game and game_id:
+                game = Game.objects.filter(
+                    season=season, external_id=str(game_id),
+                    home_team=away_team, away_team=home_team,
+                ).first()
+
             if not game:
                 # Game doesn't exist, create it
                 if not dry_run:
@@ -219,7 +225,7 @@ class Command(BaseCommand):
                     game.conference_game = game_data.get('conferenceGame', False)
                     game.venue_name = game_data.get('venue', '')
                     game.venue_id = game_data.get('venueId')
-                    game.save()
+                    game.save(update_fields=['kickoff', 'external_id', 'neutral_site', 'conference_game', 'venue_name', 'venue_id'])
                     
                     self.stdout.write(
                         self.style.WARNING(

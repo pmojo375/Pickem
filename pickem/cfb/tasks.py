@@ -16,7 +16,7 @@ from django.utils import timezone
 from .models import Game, Team, Season, Location, Week, Ranking, GameSpread, League, LeagueRules, LeagueGame
 from .services.cfbd_api import get_cfbd_client
 from .services.live import fetch_and_store_live_scores, fetch_single_game_score
-from .services.spreads import get_spread_to_lock
+from .services.spreads import find_spread_match, get_spread_to_lock, reverse_spread_sides
 
 logger = logging.getLogger(__name__)
 
@@ -302,13 +302,8 @@ def update_spreads(self, season_year: int = None, season_type: str = 'regular', 
                 continue
 
             # Find the game in our database (week is a FK; match by Week object)
-            game = Game.objects.filter(
-                season=season,
-                week=week_obj,
-                season_type=season_type,
-                home_team__name__iexact=home_team_name,
-                away_team__name__iexact=away_team_name
-            ).first()
+            candidates = Game.objects.filter(season=season, week=week_obj, season_type=season_type)
+            game, reversed_sides = find_spread_match(candidates, home_team_name, away_team_name)
 
             if not game:
                 logger.warning(f"Game not found in DB: {away_team_name} @ {home_team_name}")
@@ -351,6 +346,8 @@ def update_spreads(self, season_year: int = None, season_type: str = 'regular', 
 
             # Update the game and create spread record
             try:
+                if reversed_sides:
+                    reverse_spread_sides(spread_data)
                 home_spread = spread_data['home_spread']
                 away_spread = spread_data['away_spread']
                 home_spread_open = spread_data['home_spread_open']
@@ -976,27 +973,38 @@ def pull_season_games(season_year: int = None, season_type: str = 'regular', for
                     skipped_count += 1
                     continue
                 
-                # Create or update game
-                game, created = Game.objects.update_or_create(
-                    season=season,
-                    external_id=str(game_id) if game_id else None,
-                    defaults={
-                        'week': week,
-                        'season_type': season_type_value,
-                        'home_team': home_team,
-                        'away_team': away_team,
-                        'kickoff': kickoff,
-                        'neutral_site': neutral_site,
-                        'conference_game': conference_game,
-                        'attendance': attendance,
-                        'venue_name': venue or '',
-                        'venue_id': venue_id,
-                        'home_score': home_points,
-                        'away_score': away_points,
-                        'is_final': completed,
-                    }
-                )
-                
+                with transaction.atomic():
+                    existing = Game.objects.select_for_update().filter(
+                        season=season, external_id=str(game_id),
+                    ).first() if game_id else None
+                    if (existing and existing.home_team_id == away_team.pk
+                            and existing.away_team_id == home_team.pk):
+                        logger.warning(
+                            "CFBD reversed home/away for game %s; keeping stored teams and scores",
+                            existing.pk,
+                        )
+                        skipped_count += 1
+                        continue
+                    game, created = Game.objects.update_or_create(
+                        season=season,
+                        external_id=str(game_id) if game_id else None,
+                        defaults={
+                            'week': week,
+                            'season_type': season_type_value,
+                            'home_team': home_team,
+                            'away_team': away_team,
+                            'kickoff': kickoff,
+                            'neutral_site': neutral_site,
+                            'conference_game': conference_game,
+                            'attendance': attendance,
+                            'venue_name': venue or '',
+                            'venue_id': venue_id,
+                            'home_score': home_points,
+                            'away_score': away_points,
+                            'is_final': completed,
+                        }
+                    )
+
                 if created:
                     created_count += 1
                 else:

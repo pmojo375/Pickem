@@ -9,6 +9,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from cfb.models import Season, Game, GameSpread
+from cfb.services.spreads import find_spread_match, reverse_spread_sides
 from cfb.services.cfbd_api import get_cfbd_client
 
 
@@ -134,7 +135,7 @@ class Command(BaseCommand):
             return 'no_lines'
 
         # Find the game in our database
-        game = self._find_game(season, week, season_type, home_team_name, away_team_name)
+        game, reversed_sides = self._find_game(season, week, season_type, home_team_name, away_team_name)
         
         if not game:
             self.stdout.write(
@@ -156,6 +157,8 @@ class Command(BaseCommand):
             return 'no_lines'
 
         # Update the game and create spread record
+        if reversed_sides:
+            reverse_spread_sides(spread_data)
         self._update_game_spreads(game, spread_data)
         
         self.stdout.write(
@@ -174,7 +177,7 @@ class Command(BaseCommand):
         season_type: str,
         home_team_name: str,
         away_team_name: str
-    ) -> Optional[Game]:
+    ) -> tuple[Optional[Game], bool]:
         """
         Find a game in the database by season, week, and team names.
         Uses fuzzy matching for team names.
@@ -182,31 +185,21 @@ class Command(BaseCommand):
         # week is a week *number*; Game.week is a FK to Week
         week_filter = {'week__number': week, 'week__season_type': season_type}
 
-        # First try exact match
-        game = Game.objects.filter(
-            season=season,
-            season_type=season_type,
-            home_team__name__iexact=home_team_name,
-            away_team__name__iexact=away_team_name,
-            **week_filter,
-        ).first()
-        
+        games = Game.objects.filter(season=season, season_type=season_type, **week_filter)
+        game, reversed_sides = find_spread_match(games, home_team_name, away_team_name)
         if game:
-            return game
+            return game, reversed_sides
 
-        # Try fuzzy matching - find games in this week and match team names
-        games = Game.objects.filter(
-            season=season,
-            season_type=season_type,
-            **week_filter,
-        ).select_related('home_team', 'away_team')
-
+        games = games.select_related('home_team', 'away_team')
         for g in games:
             if (self._teams_match(g.home_team.name, home_team_name) and
                 self._teams_match(g.away_team.name, away_team_name)):
-                return g
+                return g, False
+            if (self._teams_match(g.away_team.name, home_team_name) and
+                self._teams_match(g.home_team.name, away_team_name)):
+                return g, True
 
-        return None
+        return None, False
 
     def _teams_match(self, db_name: str, api_name: str) -> bool:
         """
