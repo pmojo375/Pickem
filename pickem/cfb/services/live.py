@@ -149,6 +149,11 @@ def _apply_event_to_game(game: Game, event: dict) -> bool:
     possession = _possession_side(competition, home_competitor, away_competitor, is_final)
     down_distance_text, ball_on = _situation_down_and_distance(competition, is_final)
 
+    if home_competitor.get("homeAway") == "away" and (
+        getattr(game, "home_score", None) is None or (is_final and not getattr(game, "is_final", False))
+    ):
+        logger.warning("ESPN and BigPicks disagree on the designated home team for game %s", game.pk)
+
     game.home_score = home_score
     game.away_score = away_score
     game.is_final = is_final
