@@ -952,6 +952,29 @@ class AccountProfileTests(TestCase):
         self.assertTrue(self.user.check_password("NewComplexPass123!"))
 
 
+class HomeSeasonRankTests(TestCase):
+    def test_place_follows_active_league_season_rules(self):
+        user = User.objects.create_user("home-rank")
+        league = League.objects.create(name="Home rank", created_by=user)
+        LeagueMembership.objects.create(league=league, user=user)
+        season = Season.objects.create(year=2026, is_active=True)
+        rules = LeagueRules.objects.create(league=league, season=season, drop_weeks=1)
+        self.client.force_login(user)
+
+        def home_rank():
+            return self.client.get(reverse("home")).context["user_rank"]
+
+        self.assertIsNone(home_rank())
+        standing = MemberSeason.objects.create(league=league, season=season, user=user, rank=2)
+        self.assertEqual(home_rank(), 2)
+        standing.rank_with_drops = 1
+        standing.save(update_fields=["rank_with_drops"])
+        self.assertEqual(home_rank(), 1)
+        rules.drop_weeks = 0
+        rules.save(update_fields=["drop_weeks"])
+        self.assertEqual(home_rank(), 2)
+
+
 class LeagueAnnouncementTests(TestCase):
     def setUp(self):
         self.owner = User.objects.create_user(username="ann_owner", password="pass")

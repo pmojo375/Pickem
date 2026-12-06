@@ -255,8 +255,6 @@ def home_view(request):
         )
 
         if league:
-            from django.db.models import Count, Q
-
             current_week = services.schedule.get_display_week()
             now = timezone.now()
 
@@ -323,30 +321,24 @@ def home_view(request):
                         ).count()
 
             total_picks = Pick.objects.filter(user=request.user, league=league, is_correct__isnull=False)
-            rankings_qs = Pick.objects.filter(league=league, is_correct__isnull=False)
             if active_season:
                 total_picks = total_picks.filter(game__season=active_season)
-                rankings_qs = rankings_qs.filter(game__season=active_season)
 
             correct_picks = total_picks.filter(is_correct=True).count()
             total_picks_count = total_picks.count()
             win_rate = round((correct_picks / total_picks_count * 100) if total_picks_count > 0 else 0, 1)
 
-            rankings = rankings_qs.values("user").annotate(
-                correct_count=Count("id", filter=Q(is_correct=True))
-            ).order_by("-correct_count")
-
             user_rank = None
-            for idx, rank in enumerate(rankings, 1):
-                if rank["user"] == request.user.id:
-                    user_rank = idx
-                    break
-
             league_rules = None
             if active_season:
                 league_rules = LeagueRules.objects.filter(
                     league=league, season=active_season
                 ).first()
+                member_season = MemberSeason.objects.filter(
+                    league=league, season=active_season, user=request.user
+                ).first()
+                if member_season:
+                    user_rank = member_season.display_rank(league_rules)
 
             context.update({
                 "current_week": current_week,
@@ -1247,12 +1239,7 @@ def _season_rank_by_user(league, season, league_rules, show_full_standings=False
         user_id__in=_active_member_user_ids(league),
     )
     for member_season in member_seasons:
-        if show_full_standings:
-            ranks[member_season.user_id] = member_season.rank or 999
-        elif league_rules and league_rules.drop_weeks > 0 and member_season.rank_with_drops:
-            ranks[member_season.user_id] = member_season.rank_with_drops
-        else:
-            ranks[member_season.user_id] = member_season.rank or 999
+        ranks[member_season.user_id] = member_season.display_rank(league_rules, show_full_standings) or 999
     return ranks
 
 
@@ -1792,7 +1779,6 @@ def standings_view(request):
                         ties = member_season.ties
                         picks_made = member_season.picks_made
                         total = correct + incorrect + ties
-                        display_rank = member_season.rank or 999
                         key_picks_made = _key_picks_made_for_user(
                             key_by_user_week, member_season.user_id
                         )
@@ -1805,17 +1791,13 @@ def standings_view(request):
                         ties = member_season.ties - member_season.ties_dropped
                         picks_made = member_season.picks_made - member_season.picks_made_dropped
                         total = correct + incorrect + ties
-                        # Use rank_with_drops if available and drop_weeks > 0, otherwise use regular rank
-                        if league_rules and league_rules.drop_weeks > 0 and member_season.rank_with_drops:
-                            display_rank = member_season.rank_with_drops
-                        else:
-                            display_rank = member_season.rank or 999
                         key_picks_made = _key_picks_made_for_user(
                             key_by_user_week,
                             member_season.user_id,
                             exclude_week_ids=dropped_weeks_by_user.get(member_season.user_id),
                         )
                     
+                    display_rank = member_season.display_rank(league_rules, show_full_standings) or 999
                     win_pct = round((correct / total * 100) if total > 0 else 0, 1)
                     key_pick_pct = _key_pick_pct(correct_key, key_picks_made)
                     
