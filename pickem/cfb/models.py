@@ -1862,6 +1862,12 @@ class SurvivorRules(models.Model):
             return SurvivorDay.SLATE_KIND_MULTI_DAY
         return SurvivorDay.SLATE_KIND_TOURNAMENT_DAY
 
+    @property
+    def target_span_days(self) -> int:
+        if self.slate_mode == self.SLATE_MODE_MULTI_DAY:
+            return max(1, int(self.slate_span_days or 1))
+        return 1
+
     def save(self, *args, **kwargs):
         sport = self.season.sport if self.season_id else None
         _sync_pool_and_league(self, sport=sport)
@@ -1874,9 +1880,9 @@ class SurvivorRules(models.Model):
 class SurvivorDay(models.Model):
     """
     A Survivor slate window in a Season:
-    - March Madness daily tournament play date ('tournament_day')
-    - Regular-season weekly/round Period ('period')
-    - Custom multi-day window e.g. 3-day slate ('multi_day')
+    - March Madness daily tournament play date ('tournament_day', span_days=1)
+    - Regular-season weekly/round Period ('period', span_days=1)
+    - Custom multi-day window e.g. 3-day slate ('multi_day', span_days=3)
     """
 
     SLATE_KIND_TOURNAMENT_DAY = "tournament_day"
@@ -1893,6 +1899,10 @@ class SurvivorDay(models.Model):
         max_length=20,
         choices=SLATE_KIND_CHOICES,
         default=SLATE_KIND_TOURNAMENT_DAY,
+    )
+    span_days = models.PositiveSmallIntegerField(
+        default=1,
+        help_text="Window span in days (isolates different multi-day pool configurations within the same season).",
     )
     period = models.ForeignKey(
         Period,
@@ -1914,10 +1924,10 @@ class SurvivorDay(models.Model):
     first_tipoff = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        unique_together = ("season", "slate_kind", "play_date")
+        unique_together = ("season", "slate_kind", "span_days", "play_date")
         ordering = ["play_date", "day_number"]
         indexes = [
-            models.Index(fields=["season", "slate_kind", "play_date"]),
+            models.Index(fields=["season", "slate_kind", "span_days", "play_date"]),
         ]
 
     def __str__(self) -> str:

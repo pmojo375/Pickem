@@ -51,6 +51,7 @@ from .services.pools.survivor import (
     SurvivorValidationError,
     build_or_sync_survivor_days,
     get_active_survivor_days,
+    get_current_survivor_day,
     get_games_for_survivor_day,
     get_or_create_survivor_rules,
     get_used_team_ids,
@@ -174,8 +175,7 @@ def get_survivor_home_summary(pool: Pool, season: Optional[Season], user) -> Dic
     used_count = primary_entry.picks.count() if primary_entry else 0
 
     now = timezone.now()
-    today_et = timezone.localtime(now, EASTERN_TZ).date()
-    current_day = next((d for d in days if d.play_date >= today_et), days[-1] if days else None)
+    current_day = get_current_survivor_day(days, now=now)
     picked_today = False
     if primary_entry and current_day:
         picked_today = (
@@ -659,13 +659,12 @@ def render_survivor_picks(request, league: League, user_leagues, pool: Pool, lea
     )
 
     now = timezone.now()
-    today_et = timezone.localtime(now, EASTERN_TZ).date()
     requested_day_id = request.GET.get("day_id")
     selected_day = None
     if requested_day_id:
         selected_day = next((d for d in days if str(d.id) == str(requested_day_id)), None)
     if selected_day is None and days:
-        selected_day = next((d for d in days if d.play_date >= today_et), days[-1])
+        selected_day = get_current_survivor_day(days, now=now)
 
     used_team_ids = get_used_team_ids(active_entry, exclude_day=selected_day) if active_entry else set()
     all_entry_picks = (
@@ -926,6 +925,7 @@ def render_survivor_settings(request, league: League, manageable_leagues, pool: 
             SurvivorDay.objects.filter(
                 season=season,
                 slate_kind=rules.target_slate_kind,
+                span_days=rules.target_span_days,
             ).order_by("play_date")
         )
         if (season and rules)
@@ -1057,8 +1057,7 @@ def render_tournament_live(request, league: League, user_leagues, pool: Pool, le
                 )
             else:
                 days = get_active_survivor_days(rules)
-                today_et = timezone.localtime(timezone.now(), EASTERN_TZ).date()
-                current_day = next((d for d in days if d.play_date >= today_et), days[-1] if days else None)
+                current_day = get_current_survivor_day(days)
                 games = get_games_for_survivor_day(current_day) if current_day else []
 
             entry = (

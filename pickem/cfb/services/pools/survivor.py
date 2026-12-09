@@ -150,6 +150,7 @@ def _sync_tournament_daily_slates(season: Season) -> int:
         SurvivorDay.objects.update_or_create(
             season=season,
             slate_kind=SurvivorDay.SLATE_KIND_TOURNAMENT_DAY,
+            span_days=1,
             play_date=play_date,
             defaults={
                 "period": None,
@@ -182,6 +183,7 @@ def _sync_period_slates(season: Season) -> int:
         SurvivorDay.objects.update_or_create(
             season=season,
             slate_kind=SurvivorDay.SLATE_KIND_PERIOD,
+            span_days=1,
             play_date=play_date,
             defaults={
                 "period": p,
@@ -220,11 +222,12 @@ def _sync_multi_day_slates(season: Season, *, span_days: int = 3) -> int:
         window_start = first_date + timedelta(days=(offset // span) * span)
         buckets[window_start].append(g)
 
-    # Remove stale multi_day slates that don't have picks when span changes
+    # Remove stale multi_day slates for this exact span only (preserving other pools' spans)
     valid_dates = set(buckets.keys())
     SurvivorDay.objects.filter(
         season=season,
         slate_kind=SurvivorDay.SLATE_KIND_MULTI_DAY,
+        span_days=span,
     ).exclude(play_date__in=valid_dates).filter(picks__isnull=True).delete()
 
     synced = 0
@@ -240,6 +243,7 @@ def _sync_multi_day_slates(season: Season, *, span_days: int = 3) -> int:
         SurvivorDay.objects.update_or_create(
             season=season,
             slate_kind=SurvivorDay.SLATE_KIND_MULTI_DAY,
+            span_days=span,
             play_date=window_start,
             defaults={
                 "period": None,
@@ -263,10 +267,43 @@ def get_active_survivor_days(rules: SurvivorRules) -> List[SurvivorDay]:
     qs = SurvivorDay.objects.filter(
         season=rules.season,
         slate_kind=rules.target_slate_kind,
+        span_days=rules.target_span_days,
     ).order_by("play_date", "day_number")
     if rules.slate_mode == SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY and not rules.include_first_four:
         qs = qs.filter(is_first_four=False)
     return list(qs)
+
+
+def get_current_survivor_day(days: List[SurvivorDay], *, now=None) -> Optional[SurvivorDay]:
+    """
+    Select the currently active or next upcoming SurvivorDay from an ordered list:
+    1. Prefer a slate containing `now` within [start_at, end_at] (or matching its
+       play_date..play_date+span_days-1 date span in ET when timestamps are unset).
+    2. Fall back to the earliest upcoming slate when no slate is currently active.
+    3. Fall back to the last slate when all slates have already passed.
+    """
+    if not days:
+        return None
+    now = now or timezone.now()
+    today_et = timezone.localtime(now, EASTERN_TZ).date()
+
+    for d in days:
+        if d.start_at and d.end_at:
+            if d.start_at <= now <= d.end_at:
+                return d
+        else:
+            end_date = d.play_date + timedelta(days=max(1, d.span_days) - 1)
+            if d.play_date <= today_et <= end_date:
+                return d
+
+    for d in days:
+        if d.start_at:
+            if d.start_at > now:
+                return d
+        elif d.play_date > today_et:
+            return d
+
+    return days[-1]
 
 
 def is_game_in_survivor_day(game: Game, day: SurvivorDay) -> bool:
@@ -400,7 +437,11 @@ def submit_survivor_pick(
     if not entry.is_alive:
         raise SurvivorValidationError("This survivor entry has already been eliminated.")
 
-    if day.slate_kind != rules.target_slate_kind:
+    if (
+        day.season_id != entry.season_id
+        or day.slate_kind != rules.target_slate_kind
+        or day.span_days != rules.target_span_days
+    ):
         raise SurvivorValidationError("Selected slate does not match this survivor pool's schedule mode.")
 
     if day.is_first_four and not rules.include_first_four:

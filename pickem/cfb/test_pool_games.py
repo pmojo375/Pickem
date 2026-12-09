@@ -758,3 +758,203 @@ class MultiSportSurvivorModesTests(TestCase):
         self.assertIn(reg3, get_games_for_survivor_day(reg_slates[1]))
         self.assertEqual(get_games_for_survivor_day(mm_slates[0]), [mm1])
 
+    def test_multi_day_survivor_pools_with_different_spans_are_isolated(self):
+        from cfb.services.pools.survivor import get_active_survivor_days, get_games_for_survivor_day
+
+        duke = Team.objects.create(season=self.cbb_season, name="Duke")
+        unc = Team.objects.create(season=self.cbb_season, name="UNC")
+
+        base = timezone.localtime(timezone.now() + timedelta(days=5), ET).replace(
+            hour=19, minute=0, second=0, microsecond=0
+        )
+        # 6 consecutive days of games:
+        # 2-day pool -> 3 windows: [d0..d1], [d2..d3], [d4..d5]
+        # 3-day pool -> 2 windows: [d0..d2], [d3..d5]
+        games = [
+            Game.objects.create(season=self.cbb_season, home_team=duke, away_team=unc, kickoff=base + timedelta(days=i))
+            for i in range(6)
+        ]
+
+        league2 = League.objects.create(name="Second Multi Survivor League", created_by=self.owner)
+        LeagueMembership.objects.create(league=league2, user=self.owner, role="owner")
+
+        pool_2day = Pool.objects.create(
+            league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="2-Day Survivor"
+        )
+        pool_3day = Pool.objects.create(
+            league=league2, sport=self.cbb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="3-Day Survivor"
+        )
+        rules_2day = SurvivorRules.objects.create(
+            pool=pool_2day,
+            league=self.league,
+            season=self.cbb_season,
+            slate_mode=SurvivorRules.SLATE_MODE_MULTI_DAY,
+            slate_span_days=2,
+            allow_elite_8_same_day_combo=False,
+        )
+        rules_3day = SurvivorRules.objects.create(
+            pool=pool_3day,
+            league=league2,
+            season=self.cbb_season,
+            slate_mode=SurvivorRules.SLATE_MODE_MULTI_DAY,
+            slate_span_days=3,
+            allow_elite_8_same_day_combo=False,
+        )
+
+        # Sync 3-day, then 2-day, then re-sync 3-day — neither pool may overwrite or delete the other's windows
+        self.assertEqual(build_or_sync_survivor_days(self.cbb_season, slate_mode="multi_day", slate_span_days=3), 2)
+        self.assertEqual(build_or_sync_survivor_days(self.cbb_season, slate_mode="multi_day", slate_span_days=2), 3)
+        self.assertEqual(build_or_sync_survivor_days(self.cbb_season, slate_mode="multi_day", slate_span_days=3), 2)
+
+        slates_2 = get_active_survivor_days(rules_2day)
+        slates_3 = get_active_survivor_days(rules_3day)
+
+        self.assertEqual(len(slates_2), 3)
+        self.assertEqual(len(slates_3), 2)
+        self.assertTrue(all(d.span_days == 2 for d in slates_2))
+        self.assertTrue(all(d.span_days == 3 for d in slates_3))
+
+        # Shared start date has distinct rows with distinct end_at bounds
+        self.assertEqual(slates_2[0].play_date, slates_3[0].play_date)
+        self.assertNotEqual(slates_2[0].pk, slates_3[0].pk)
+        self.assertNotEqual(slates_2[0].end_at, slates_3[0].end_at)
+
+        self.assertEqual(get_games_for_survivor_day(slates_2[0]), games[0:2])
+        self.assertEqual(get_games_for_survivor_day(slates_2[1]), games[2:4])
+        self.assertEqual(get_games_for_survivor_day(slates_2[2]), games[4:6])
+        self.assertEqual(get_games_for_survivor_day(slates_3[0]), games[0:3])
+        self.assertEqual(get_games_for_survivor_day(slates_3[1]), games[3:6])
+
+        # Submitting a pick for a 2-day entry against a 3-day slate must be rejected
+        entry_2 = SurvivorEntry.objects.create(
+            pool=pool_2day, league=self.league, season=self.cbb_season, user=self.owner
+        )
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_pick(entry_2, slates_3[0], games[0], duke)
+
+        # Grading missed slates uses only the pool's own span windows:
+        # Right after day 1's game starts, 2-day Slate 1 has all games started (missed -> eliminated),
+        # while 3-day Slate 1 still has day 2's game remaining (still alive!).
+        entry_3 = SurvivorEntry.objects.create(
+            pool=pool_3day, league=league2, season=self.cbb_season, user=self.owner
+        )
+        check_time = games[1].kickoff + timedelta(hours=1)
+        grade_and_rank_survivor_pool(pool_2day, self.cbb_season, now=check_time)
+        grade_and_rank_survivor_pool(pool_3day, self.cbb_season, now=check_time)
+        entry_2.refresh_from_db()
+        entry_3.refresh_from_db()
+        self.assertFalse(entry_2.is_alive)
+        self.assertTrue(entry_3.is_alive)
+
+        # Settings view shows only that pool's span slates
+        self.client.force_login(self.owner)
+        resp = self.client.get(reverse("settings"), {"league_id": self.league.id, "pool_id": pool_2day.id})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([d.pk for d in resp.context["all_days"]], [d.pk for d in slates_2])
+
+    def test_ongoing_weekly_and_multi_day_slate_selected_on_home_picks_and_live(self):
+        from cfb.models import Period
+        from cfb.pool_views import get_survivor_home_summary
+        from cfb.services.pools.survivor import (
+            get_active_survivor_days,
+            get_current_survivor_day,
+            get_or_create_survivor_rules,
+        )
+
+        # Monday-Sunday weekly CFB Periods
+        w1_start = datetime(2026, 9, 7, 0, 0, tzinfo=ET)
+        w1_end = datetime(2026, 9, 13, 23, 59, 59, tzinfo=ET)
+        w2_start = datetime(2026, 9, 14, 0, 0, tzinfo=ET)
+        w2_end = datetime(2026, 9, 20, 23, 59, 59, tzinfo=ET)
+
+        w1 = Period.objects.create(
+            season=self.cfb_season, number=1, season_type="regular", start_at=w1_start, end_at=w1_end
+        )
+        w2 = Period.objects.create(
+            season=self.cfb_season, number=2, season_type="regular", start_at=w2_start, end_at=w2_end
+        )
+        mich = Team.objects.create(season=self.cfb_season, name="Michigan", classification="fbs")
+        osu = Team.objects.create(season=self.cfb_season, name="Ohio State", classification="fbs")
+        psu = Team.objects.create(season=self.cfb_season, name="Penn State", classification="fbs")
+
+        g_w1 = Game.objects.create(
+            season=self.cfb_season,
+            period=w1,
+            home_team=mich,
+            away_team=osu,
+            kickoff=datetime(2026, 9, 12, 15, 30, tzinfo=ET),
+        )
+        g_w2 = Game.objects.create(
+            season=self.cfb_season,
+            period=w2,
+            home_team=psu,
+            away_team=mich,
+            kickoff=datetime(2026, 9, 19, 15, 30, tzinfo=ET),
+        )
+
+        cfb_pool = Pool.objects.create(
+            league=self.league, sport=self.cfb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="CFB Weekly Survivor"
+        )
+        rules = get_or_create_survivor_rules(cfb_pool, self.cfb_season)
+        build_or_sync_survivor_days(self.cfb_season, slate_mode=rules.slate_mode)
+        slates = get_active_survivor_days(rules)
+        self.assertEqual(len(slates), 2)
+
+        # Saturday noon during Week 1 (start date Monday Sep 7 has passed, Saturday game still ahead)
+        saturday_w1 = datetime(2026, 9, 12, 12, 0, tzinfo=ET)
+        self.assertEqual(get_current_survivor_day(slates, now=saturday_w1), slates[0])
+
+        # Before Week 1 starts -> falls back to upcoming Week 1
+        self.assertEqual(get_current_survivor_day(slates, now=datetime(2026, 9, 5, 12, 0, tzinfo=ET)), slates[0])
+        # After all slates end -> falls back to last slate
+        self.assertEqual(get_current_survivor_day(slates, now=datetime(2026, 9, 25, 12, 0, tzinfo=ET)), slates[-1])
+
+        self.client.force_login(self.owner)
+        with patch("cfb.pool_views.timezone.now", return_value=saturday_w1), patch(
+            "cfb.services.pools.survivor.timezone.now", return_value=saturday_w1
+        ):
+            # Home summary picks active Week 1 slate
+            summary = get_survivor_home_summary(cfb_pool, self.cfb_season, self.owner)
+            self.assertEqual(summary["current_day"], slates[0])
+
+            # Picks page defaults to active Week 1 slate and shows Week 1 game
+            picks_resp = self.client.get(reverse("picks"), {"league_id": self.league.id, "pool_id": cfb_pool.id})
+            self.assertEqual(picks_resp.status_code, 200)
+            self.assertEqual(picks_resp.context["selected_day"], slates[0])
+            self.assertEqual([r["game"].pk for r in picks_resp.context["day_games_rows"]], [g_w1.pk])
+
+            # Live page shows Week 1 games, not skipped ahead to Week 2
+            live_resp = self.client.get(reverse("live"), {"league_id": self.league.id, "pool_id": cfb_pool.id})
+            self.assertEqual(live_resp.status_code, 200)
+            live_game_ids = [r["game"].pk for r in live_resp.context["games_rows"]]
+            self.assertEqual(live_game_ids, [g_w1.pk])
+            self.assertNotIn(g_w2.pk, live_game_ids)
+
+        # Multi-day window: ongoing on day 2, and gap between slates falls back to upcoming slate
+        duke = Team.objects.create(season=self.cbb_season, name="Duke")
+        unc = Team.objects.create(season=self.cbb_season, name="UNC")
+        Game.objects.create(
+            season=self.cbb_season, home_team=duke, away_team=unc, kickoff=datetime(2026, 11, 4, 19, 0, tzinfo=ET)
+        )
+        Game.objects.create(
+            season=self.cbb_season, home_team=duke, away_team=unc, kickoff=datetime(2026, 11, 10, 19, 0, tzinfo=ET)
+        )
+        cbb_pool = Pool.objects.create(
+            league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="CBB 3-Day"
+        )
+        cbb_rules = SurvivorRules.objects.create(
+            pool=cbb_pool,
+            league=self.league,
+            season=self.cbb_season,
+            slate_mode=SurvivorRules.SLATE_MODE_MULTI_DAY,
+            slate_span_days=3,
+        )
+        build_or_sync_survivor_days(self.cbb_season, slate_mode="multi_day", slate_span_days=3)
+        cbb_slates = get_active_survivor_days(cbb_rules)
+        self.assertEqual(len(cbb_slates), 2)
+        # Day 2 of Nov 4-6 window -> selects Nov 4-6 slate
+        self.assertEqual(get_current_survivor_day(cbb_slates, now=datetime(2026, 11, 5, 18, 0, tzinfo=ET)), cbb_slates[0])
+        # Nov 8 (gap between Nov 4-6 and Nov 10-12) -> falls back to upcoming Nov 10-12 slate
+        self.assertEqual(get_current_survivor_day(cbb_slates, now=datetime(2026, 11, 8, 12, 0, tzinfo=ET)), cbb_slates[1])
+
+

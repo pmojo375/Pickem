@@ -482,8 +482,8 @@ class SurvivorRulesAdmin(admin.ModelAdmin):
 
 @admin.register(SurvivorDay)
 class SurvivorDayAdmin(admin.ModelAdmin):
-    list_display = ("season", "slate_kind", "day_number", "play_date", "name", "tournament_round", "is_first_four", "is_elite_8_day_1", "is_elite_8_day_2")
-    list_filter = ("season", "slate_kind", "is_first_four", "is_elite_8_day_1", "is_elite_8_day_2")
+    list_display = ("season", "slate_kind", "span_days", "day_number", "play_date", "name", "tournament_round", "is_first_four", "is_elite_8_day_1", "is_elite_8_day_2")
+    list_filter = ("season", "slate_kind", "span_days", "is_first_four", "is_elite_8_day_1", "is_elite_8_day_2")
     search_fields = ("name", "tournament_round")
     autocomplete_fields = ("season", "period")
 
