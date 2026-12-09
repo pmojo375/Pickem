@@ -165,15 +165,15 @@
                             {% endif %}
                         </div>
                         <div class="flex flex-wrap gap-2 mt-3">
-                            {% if pool_item.pool_type == 'pickem' %}
-                            <a href="/picks/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-primary">Picks</a>
+                            <a href="/picks/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-primary">
+                                {% if pool_item.pool_type == 'bracket' %}Bracket{% elif pool_item.pool_type == 'survivor' %}Survivor Picks{% else %}Picks{% endif %}
+                            </a>
                             <a href="/live/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-outline">Live</a>
                             <a href="/standings/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-outline">Standings</a>
                             {% if can_manage_this_league %}
-                            <a href="/settings/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-ghost">Rules &amp; Games</a>
-                            {% endif %}
-                            {% else %}
-                            <span class="badge badge-info badge-sm">Coming Soon</span>
+                            <a href="/settings/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-ghost">
+                                {% if pool_item.pool_type == 'pickem' %}Rules &amp; Games{% else %}Rules &amp; Setup{% endif %}
+                            </a>
                             {% endif %}
                         </div>
                     </div>
@@ -187,7 +187,7 @@
                 {% csrf_token %}
                 <div class="form-control">
                     <label class="label py-1"><span class="label-text text-xs font-semibold">Sport</span></label>
-                    <select name="sport" class="select select-bordered select-sm w-full" required>
+                    <select name="sport" id="add-pool-sport" class="select select-bordered select-sm w-full" required>
                         {% for sport in available_sports %}
                         <option value="{{ sport.slug }}">{{ sport.name }}</option>
                         {% endfor %}
@@ -195,22 +195,36 @@
                 </div>
                 <div class="form-control">
                     <label class="label py-1"><span class="label-text text-xs font-semibold">Pool Type</span></label>
-                    <select name="pool_type" class="select select-bordered select-sm w-full" required>
+                    <select name="pool_type" id="add-pool-type" class="select select-bordered select-sm w-full" required>
                         {% for spec in available_pool_types %}
-                        <option value="{{ spec.slug }}" {% if not spec.is_implemented %}disabled{% endif %}>
-                            {{ spec.name }}{% if not spec.is_implemented %} (Coming Soon){% endif %}
+                        <option value="{{ spec.slug }}" data-sports="{{ spec.supported_sports|join:',' }}">
+                            {{ spec.name }}{% if spec.supported_sports %} ({{ spec.supported_sports|join:', '|upper }}){% endif %}
                         </option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="form-control">
                     <label class="label py-1"><span class="label-text text-xs font-semibold">Custom Name (Optional)</span></label>
-                    <input type="text" name="name" maxlength="120" placeholder="e.g. March Madness Pick'em" class="input input-bordered input-sm w-full" />
+                    <input type="text" name="name" maxlength="120" placeholder="e.g. March Madness Bracket" class="input input-bordered input-sm w-full" />
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">
                     <i class="fas fa-plus mr-1"></i>Add Pool
                 </button>
             </form>
+            <script>
+            (function() {
+                var typeSel = document.getElementById('add-pool-type');
+                var sportSel = document.getElementById('add-pool-sport');
+                if (!typeSel || !sportSel) return;
+                typeSel.addEventListener('change', function() {
+                    var opt = typeSel.options[typeSel.selectedIndex];
+                    var allowed = (opt.getAttribute('data-sports') || '').split(',').filter(Boolean);
+                    if (allowed.length && allowed.indexOf(sportSel.value) === -1) {
+                        sportSel.value = allowed[0];
+                    }
+                });
+            })();
+            </script>
             {% endif %}
         </div>
     </div>

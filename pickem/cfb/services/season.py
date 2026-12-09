@@ -5,11 +5,11 @@ from typing import Any, Dict, Optional, Tuple
 
 from django.db import connections, transaction
 
-from cfb.models import League, LeagueRules, Pool, Season, Sport
+from cfb.models import BracketRules, League, LeagueRules, Pool, Season, Sport, SurvivorRules
 
 logger = logging.getLogger(__name__)
 
-# season_end_period is season-specific (points at a Period in the old season).
+# season_end_period and lock_at are season-specific.
 RULES_SKIP_FIELDS = {
     "id",
     "pk",
@@ -17,6 +17,7 @@ RULES_SKIP_FIELDS = {
     "season_id",
     "season_end_period",
     "season_end_period_id",
+    "lock_at",
     "created_at",
     "updated_at",
 }
@@ -26,10 +27,9 @@ class SeasonAlreadyExistsError(ValueError):
     """Raised when attempting to start a season year that already exists for a sport."""
 
 
-def _clone_league_rules(previous_season: Season, new_season: Season) -> int:
-    """Copy every LeagueRules row from the previous season onto the new season (same sport)."""
+def _clone_rules_queryset(model_cls, previous_season: Season, new_season: Season) -> int:
     copied = 0
-    for rules in LeagueRules.objects.filter(season=previous_season).select_related("pool"):
+    for rules in model_cls.objects.filter(season=previous_season).select_related("pool"):
         data: Dict[str, Any] = {}
         for field in rules._meta.concrete_fields:
             if field.primary_key or field.name in RULES_SKIP_FIELDS or field.attname in RULES_SKIP_FIELDS:
@@ -39,9 +39,18 @@ def _clone_league_rules(previous_season: Season, new_season: Season) -> int:
                 value = copy.deepcopy(value)
             data[field.attname] = value
         data["season_id"] = new_season.id
-        LeagueRules.objects.create(**data)
+        model_cls.objects.create(**data)
         copied += 1
     return copied
+
+
+def _clone_league_rules(previous_season: Season, new_season: Season) -> int:
+    """Copy every Pick'em, Bracket, and Survivor rules row from the previous season onto the new season."""
+    return (
+        _clone_rules_queryset(LeagueRules, previous_season, new_season)
+        + _clone_rules_queryset(BracketRules, previous_season, new_season)
+        + _clone_rules_queryset(SurvivorRules, previous_season, new_season)
+    )
 
 
 def _run_initialize_in_thread(year: int, sport_slug: str) -> None:

@@ -1,0 +1,214 @@
+{% extends "cfb/base.html" %}
+
+{% block title %}Survivor Settings - {{ current_pool.display_name }} | BigPicks{% endblock %}
+
+{% block content %}
+<div class="max-w-5xl mx-auto">
+    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+        <div>
+            <h1 class="text-3xl md:text-4xl font-bold flex items-center gap-2">
+                <i class="fas fa-cog text-secondary"></i>
+                <span>Survivor Pool Settings</span>
+            </h1>
+            <p class="text-sm text-base-content/70 mt-1">{{ current_league.name }} · {{ current_pool.display_name }}</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            {% if manageable_leagues.count > 1 %}
+            <select class="select select-bordered select-primary select-sm" data-league-selector>
+                {% for lg in manageable_leagues %}
+                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            {% if league_pools|length > 1 %}
+            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                {% for p in league_pools %}
+                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm">
+                <i class="fas fa-shield-halved mr-1"></i>Survivor Picks
+            </a>
+        </div>
+    </div>
+
+    {% if not active_season %}
+    <div class="alert alert-warning mb-6">
+        <i class="fas fa-exclamation-triangle"></i>
+        <span>
+            No active {{ current_pool.sport.name }} season found.
+            {% if request.user.is_staff %}
+            <a href="{% url 'start_new_season' %}?sport={{ current_pool.sport.slug }}" class="link font-semibold">Start a new {{ current_pool.sport.short_name }} season</a> first.
+            {% endif %}
+        </span>
+    </div>
+    {% else %}
+
+    <!-- Tournament Days Sync Card -->
+    <div class="card bg-base-100 shadow-xl mb-6">
+        <div class="card-body flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+                <h2 class="card-title text-xl"><i class="fas fa-calendar-days text-secondary mr-1"></i>Tournament Play Days ({{ active_season.year }})</h2>
+                <p class="text-sm text-base-content/70">
+                    {{ days|length }} active tournament day{{ days|length|pluralize }} · {{ entries_count }} survivor entr{{ entries_count|pluralize:"y,ies" }}.
+                </p>
+            </div>
+            <form method="post" action="{% url 'survivor_sync_days' current_pool.id %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-secondary">
+                    <i class="fas fa-sync mr-2"></i>Sync Tournament Days &amp; Re-Grade
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Survivor Rules Form -->
+    <form method="post" action="{% url 'survivor_save_rules' current_pool.id %}" class="card bg-base-100 shadow-xl mb-6">
+        <div class="card-body space-y-6">
+            {% csrf_token %}
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Strikes Allowed Before Elimination</span></label>
+                    <input type="number" name="strikes_allowed" min="1" max="5" value="{{ rules.strikes_allowed }}" class="input input-bordered input-sm" />
+                    <span class="label-text-alt text-base-content/60 mt-1">1 = classic single elimination</span>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Picks Required Per Day</span></label>
+                    <input type="number" name="picks_per_day" min="1" max="4" value="{{ rules.picks_per_day }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Max Entries Per Member</span></label>
+                    <input type="number" name="max_entries_per_user" min="1" max="10" value="{{ rules.max_entries_per_user }}" class="input input-bordered input-sm" />
+                </div>
+            </div>
+
+            <div class="divider my-0"></div>
+
+            <!-- March Madness Specific Options -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <label class="label cursor-pointer justify-start gap-3 items-start">
+                    <input type="checkbox" name="allow_elite_8_same_day_combo" class="checkbox checkbox-accent mt-0.5" {% if rules.allow_elite_8_same_day_combo %}checked{% endif %} />
+                    <div>
+                        <div class="font-semibold text-sm">Allow 2-Team Elite 8 Same-Day Combo</div>
+                        <div class="text-xs text-base-content/60">Lets players pick 2 teams on Elite 8 Day 1 (from 2 different games) to cover both Elite 8 days, since games are split 2 per day.</div>
+                    </div>
+                </label>
+
+                <label class="label cursor-pointer justify-start gap-3 items-start">
+                    <input type="checkbox" name="prevent_team_reuse" class="checkbox checkbox-primary mt-0.5" {% if rules.prevent_team_reuse %}checked{% endif %} />
+                    <div>
+                        <div class="font-semibold text-sm">No Repeating Teams</div>
+                        <div class="text-xs text-base-content/60">Once a team is picked in an entry, it cannot be picked again during the tournament.</div>
+                    </div>
+                </label>
+
+                <label class="label cursor-pointer justify-start gap-3 items-start">
+                    <input type="checkbox" name="against_the_spread_enabled" class="checkbox checkbox-info mt-0.5" {% if rules.against_the_spread_enabled %}checked{% endif %} />
+                    <div>
+                        <div class="font-semibold text-sm">Against the Spread (ATS) Mode</div>
+                        <div class="text-xs text-base-content/60">Picked team must cover the spread to survive (straight-up fallback if no line is posted).</div>
+                    </div>
+                </label>
+
+                <label class="label cursor-pointer justify-start gap-3 items-start">
+                    <input type="checkbox" name="force_hooks" class="checkbox checkbox-secondary mt-0.5" {% if rules.force_hooks %}checked{% endif %} />
+                    <div>
+                        <div class="font-semibold text-sm">Force Hooks (.5 Spreads)</div>
+                        <div class="text-xs text-base-content/60">Convert whole-number spreads to half-point spreads when ATS is enabled.</div>
+                    </div>
+                </label>
+
+                <label class="label cursor-pointer justify-start gap-3 items-start">
+                    <input type="checkbox" name="require_pick_before_day_start" class="checkbox checkbox-primary mt-0.5" {% if rules.require_pick_before_day_start %}checked{% endif %} />
+                    <div>
+                        <div class="font-semibold text-sm">Lock All Picks at Day's First Tipoff</div>
+                        <div class="text-xs text-base-content/60">If unchecked, each game locks individually at its own tipoff time.</div>
+                    </div>
+                </label>
+
+                <label class="label cursor-pointer justify-start gap-3 items-start">
+                    <input type="checkbox" name="auto_eliminate_missed_day" class="checkbox checkbox-warning mt-0.5" {% if rules.auto_eliminate_missed_day %}checked{% endif %} />
+                    <div>
+                        <div class="font-semibold text-sm">Missed Day Counts as a Strike</div>
+                        <div class="text-xs text-base-content/60">Missing a required tournament day (not covered by an Elite 8 combo) adds a strike once all games start.</div>
+                    </div>
+                </label>
+
+                <label class="label cursor-pointer justify-start gap-3 items-start">
+                    <input type="checkbox" name="include_first_four" class="checkbox checkbox-ghost mt-0.5" {% if rules.include_first_four %}checked{% endif %} />
+                    <div>
+                        <div class="font-semibold text-sm">Include First Four Play-In Days</div>
+                        <div class="text-xs text-base-content/60">Start Survivor during the Tuesday/Wednesday First Four instead of Round of 64.</div>
+                    </div>
+                </label>
+            </div>
+
+            <div class="divider my-0"></div>
+
+            <!-- Entry Fee & Payouts -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Entry Fee ($)</span></label>
+                    <input type="number" step="0.01" min="0" name="entry_fee" value="{{ rules.entry_fee }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">1st Place (%)</span></label>
+                    <input type="number" min="0" max="100" name="payout_place_1" value="{{ payout_place_1 }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">2nd Place (%)</span></label>
+                    <input type="number" min="0" max="100" name="payout_place_2" value="{{ payout_place_2 }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">3rd Place (%)</span></label>
+                    <input type="number" min="0" max="100" name="payout_place_3" value="{{ payout_place_3 }}" class="input input-bordered input-sm" />
+                </div>
+            </div>
+
+            <div class="card-actions justify-end pt-2">
+                <button type="submit" class="btn btn-primary">
+                    <i class="fas fa-save mr-2"></i>Save Survivor Rules
+                </button>
+            </div>
+        </div>
+    </form>
+
+    {% if all_days %}
+    <div class="card bg-base-100 shadow-xl">
+        <div class="card-body">
+            <h2 class="card-title text-lg mb-2">Synced Tournament Days</h2>
+            <div class="overflow-x-auto">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Day</th>
+                            <th>Date</th>
+                            <th>Round</th>
+                            <th>Flags</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for d in all_days %}
+                        <tr>
+                            <td class="font-semibold">{{ d.name }}</td>
+                            <td>{{ d.play_date|date:"D, M j, Y" }}</td>
+                            <td>{{ d.tournament_round }}</td>
+                            <td class="flex gap-1">
+                                {% if d.is_first_four %}<span class="badge badge-ghost badge-xs">First Four</span>{% endif %}
+                                {% if d.is_elite_8_day_1 %}<span class="badge badge-accent badge-xs">Elite 8 Day 1 (2-Team Combo Eligible)</span>{% endif %}
+                                {% if d.is_elite_8_day_2 %}<span class="badge badge-info badge-xs">Elite 8 Day 2 (Coverable)</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+    {% endif %}
+</div>
+{% endblock %}

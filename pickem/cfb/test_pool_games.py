@@ -1,0 +1,627 @@
+"""
+Comprehensive tests for March Madness Bracket Challenge and March Madness Daily Survivor pools.
+"""
+import json
+from datetime import datetime, timedelta
+from decimal import Decimal
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from cfb.models import (
+    BracketEntry,
+    BracketPick,
+    BracketRules,
+    BracketSlot,
+    Game,
+    League,
+    LeagueMembership,
+    Pool,
+    Season,
+    Sport,
+    SurvivorDay,
+    SurvivorEntry,
+    SurvivorPick,
+    SurvivorRules,
+    Team,
+)
+from cfb.services.pools.bracket import (
+    BracketValidationError,
+    build_or_sync_bracket_for_season,
+    ensure_bracket_tree,
+    grade_and_rank_bracket_pool,
+    save_bracket_picks,
+)
+from cfb.services.pools.survivor import (
+    SurvivorValidationError,
+    build_or_sync_survivor_days,
+    grade_and_rank_survivor_pool,
+    is_day_covered_by_elite_8_combo,
+    remove_survivor_pick,
+    submit_survivor_pick,
+)
+
+User = get_user_model()
+ET = ZoneInfo("America/New_York")
+
+
+class BracketChallengeEngineTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch("cfb.tasks.queue_team_records_update"))
+        self.cbb = Sport.objects.get(slug="cbb")
+        self.season = Season.objects.create(sport=self.cbb, year=2026, name="2026 CBB", is_active=True)
+        self.owner = User.objects.create_user("b_owner", "bo@example.com", "pass12345")
+        self.p2 = User.objects.create_user("b_player2", "bp2@example.com", "pass12345")
+        self.league = League.objects.create(name="Madness Crew", created_by=self.owner)
+        LeagueMembership.objects.create(league=self.league, user=self.owner, role="owner")
+        LeagueMembership.objects.create(league=self.league, user=self.p2, role="member")
+
+        self.pool = Pool.objects.create(
+            league=self.league,
+            sport=self.cbb,
+            pool_type=Pool.POOL_TYPE_BRACKET,
+            name="March Madness Bracket",
+        )
+        self.rules = BracketRules.objects.create(
+            pool=self.pool,
+            league=self.league,
+            season=self.season,
+            points_round_64=1,
+            points_round_32=2,
+            points_sweet_16=4,
+            points_elite_8=8,
+            points_final_four=16,
+            points_championship=32,
+            max_entries_per_user=2,
+        )
+
+        # Create sample East Region teams for pods 1 (1v16), 2 (8v9), 3 (5v12)
+        self.duke = Team.objects.create(season=self.season, name="Duke", abbreviation="DUKE")
+        self.vermont = Team.objects.create(season=self.season, name="Vermont", abbreviation="UVM")
+        self.miss_st = Team.objects.create(season=self.season, name="Mississippi State", abbreviation="MSST")
+        self.baylor = Team.objects.create(season=self.season, name="Baylor", abbreviation="BAY")
+        self.clemson = Team.objects.create(season=self.season, name="Clemson", abbreviation="CLEM")
+        self.mcneese = Team.objects.create(season=self.season, name="McNeese", abbreviation="MCN")
+
+        self.tipoff_future = timezone.now() + timedelta(days=2)
+        self.g_1_16 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Round of 64",
+            tournament_region="East",
+            home_team=self.duke,
+            away_team=self.vermont,
+            home_seed=1,
+            away_seed=16,
+            kickoff=self.tipoff_future,
+            current_home_spread=Decimal("-18.0"),
+            current_away_spread=Decimal("18.0"),
+        )
+        self.g_8_9 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Round of 64",
+            tournament_region="East",
+            home_team=self.miss_st,
+            away_team=self.baylor,
+            home_seed=8,
+            away_seed=9,
+            kickoff=self.tipoff_future + timedelta(hours=2),
+            current_home_spread=Decimal("-2.5"),
+            current_away_spread=Decimal("2.5"),
+        )
+        self.g_5_12 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Round of 64",
+            tournament_region="East",
+            home_team=self.clemson,
+            away_team=self.mcneese,
+            home_seed=5,
+            away_seed=12,
+            kickoff=self.tipoff_future + timedelta(hours=3),
+            # Intentionally no spread to test ATS straight-up fallback
+        )
+        # First Four game should be excluded from the 63-slot tree
+        ff_a = Team.objects.create(season=self.season, name="PlayIn A")
+        ff_b = Team.objects.create(season=self.season, name="PlayIn B")
+        Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="First Four",
+            tournament_region="East",
+            home_team=ff_a,
+            away_team=ff_b,
+            home_seed=16,
+            away_seed=16,
+            kickoff=self.tipoff_future - timedelta(days=1),
+        )
+
+    def test_63_slot_tree_sync_and_winner_propagation(self):
+        stats = build_or_sync_bracket_for_season(self.season)
+        self.assertEqual(stats["slots"], 63)
+        self.assertEqual(stats["games_linked"], 3)
+
+        pod1 = BracketSlot.objects.get(season=self.season, slot_code="E-R64-1")
+        self.assertEqual(pod1.top_team, self.duke)
+        self.assertEqual(pod1.bottom_team, self.vermont)
+        self.assertEqual(pod1.top_seed, 1)
+        self.assertEqual(pod1.bottom_seed, 16)
+        self.assertEqual(pod1.locked_top_spread, Decimal("-18.0"))
+        self.assertEqual(pod1.next_slot.slot_code, "E-R32-1")
+
+        # Mark Duke vs Vermont final -> should auto-advance Duke into E-R32-1 top via signal!
+        self.g_1_16.home_score = 88
+        self.g_1_16.away_score = 62
+        self.g_1_16.is_final = True
+        self.g_1_16.save()
+
+        r32_1 = BracketSlot.objects.get(season=self.season, slot_code="E-R32-1")
+        self.assertEqual(r32_1.top_team, self.duke)
+        self.assertEqual(r32_1.top_seed, 1)
+
+    def test_straight_up_upset_bonuses_max_possible_and_tiebreaker(self):
+        build_or_sync_bracket_for_season(self.season)
+
+        self.rules.upset_bonus_mode = BracketRules.UPSET_SEED_DIFF
+        self.rules.upset_seed_multiplier = 1
+        self.rules.save()
+
+        e1 = BracketEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.owner, entry_number=1)
+        e2 = BracketEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.p2, entry_number=1)
+
+        # Owner picks #1 Duke, #8 Miss St, #12 McNeese (upset!), and Duke over Miss St in R32
+        save_bracket_picks(
+            e1,
+            {
+                "E-R64-1": self.duke.id,
+                "E-R64-2": self.miss_st.id,
+                "E-R64-3": self.mcneese.id,
+                "E-R32-1": self.duke.id,
+            },
+            championship_total_points_guess=145,
+        )
+        # Player 2 picks #1 Duke, #9 Baylor (upset), #5 Clemson, and Baylor in R32
+        save_bracket_picks(
+            e2,
+            {
+                "E-R64-1": self.duke.id,
+                "E-R64-2": self.baylor.id,
+                "E-R64-3": self.clemson.id,
+                "E-R32-1": self.baylor.id,
+            },
+            championship_total_points_guess=150,
+        )
+
+        # Finish R64 games: Duke wins, Miss St wins, #12 McNeese upsets #5 Clemson!
+        self.g_1_16.home_score, self.g_1_16.away_score, self.g_1_16.is_final = 82, 60, True
+        self.g_1_16.save()
+        self.g_8_9.home_score, self.g_8_9.away_score, self.g_8_9.is_final = 74, 70, True
+        self.g_8_9.save()
+        self.g_5_12.home_score, self.g_5_12.away_score, self.g_5_12.is_final = 65, 69, True
+        self.g_5_12.save()
+
+        e1.refresh_from_db()
+        e2.refresh_from_db()
+
+        # Owner: Duke (1) + Miss St (1) + McNeese (1 + (12-5)=7 upset) = 10 pts; Duke still alive for R32 (+2) -> max=12
+        self.assertEqual(e1.base_points, 3)
+        self.assertEqual(e1.upset_bonus_points, 7)
+        self.assertEqual(e1.points, 10)
+        self.assertEqual(e1.max_possible_points, 12)
+        self.assertEqual(e1.rank, 1)
+
+        # Player 2: Duke (1) only; Baylor lost so R32 Baylor pick is eliminated -> max=1
+        self.assertEqual(e2.points, 1)
+        self.assertEqual(e2.max_possible_points, 1)
+        self.assertTrue(BracketPick.objects.get(entry=e2, slot__slot_code="E-R32-1").is_eliminated)
+        self.assertEqual(e2.rank, 2)
+
+        # Switch to Flat Upset Bonus (+5) and re-grade
+        self.rules.upset_bonus_mode = BracketRules.UPSET_FLAT
+        self.rules.upset_bonus_points = 5
+        self.rules.save()
+        grade_and_rank_bracket_pool(self.pool, self.season)
+        e1.refresh_from_db()
+        self.assertEqual(e1.upset_bonus_points, 5)
+        self.assertEqual(e1.points, 8)
+
+    def test_ats_mode_with_force_hooks_and_straight_up_fallback(self):
+        build_or_sync_bracket_for_season(self.season)
+        self.rules.against_the_spread_enabled = True
+        self.rules.force_hooks = True
+        self.rules.save()
+
+        e1 = BracketEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.owner, entry_number=1)
+        e2 = BracketEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.p2, entry_number=1)
+
+        # g_1_16 spread is -18.0 -> with force_hooks becomes -18.5!
+        # Owner picks Duke (-18.5) + McNeese (no spread -> straight-up fallback)
+        save_bracket_picks(e1, {"E-R64-1": self.duke.id, "E-R64-3": self.mcneese.id})
+        # Player 2 picks Vermont (+18.5) + Clemson (no spread)
+        save_bracket_picks(e2, {"E-R64-1": self.vermont.id, "E-R64-3": self.clemson.id})
+
+        # Duke wins by EXACTLY 18 (80-62): with force_hooks (-18.5), Vermont covers ATS!
+        self.g_1_16.home_score, self.g_1_16.away_score, self.g_1_16.is_final = 80, 62, True
+        self.g_1_16.save()
+        # McNeese wins straight up (no spread posted -> fallback to straight-up winner)
+        self.g_5_12.home_score, self.g_5_12.away_score, self.g_5_12.is_final = 60, 65, True
+        self.g_5_12.save()
+
+        e1.refresh_from_db()
+        e2.refresh_from_db()
+        # Owner misses Duke ATS (-18.5), hits McNeese straight-up fallback -> 1 pt
+        self.assertEqual(e1.points, 1)
+        # Player 2 hits Vermont ATS (+18.5), misses Clemson -> 1 pt
+        self.assertEqual(e2.points, 1)
+        self.assertFalse(BracketPick.objects.get(entry=e1, slot__slot_code="E-R64-1").is_correct)
+        self.assertTrue(BracketPick.objects.get(entry=e2, slot__slot_code="E-R64-1").is_correct)
+
+    def test_championship_tiebreaker_breaks_tie(self):
+        build_or_sync_bracket_for_season(self.season)
+        champ_slot = BracketSlot.objects.get(season=self.season, slot_code="CHAMP")
+        champ_game = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Championship",
+            home_team=self.duke,
+            away_team=self.clemson,
+            home_seed=1,
+            away_seed=5,
+            kickoff=self.tipoff_future + timedelta(days=14),
+            bracket_slot="CHAMP",
+        )
+        champ_slot.top_team = self.duke
+        champ_slot.bottom_team = self.clemson
+        champ_slot.game = champ_game
+        champ_slot.save()
+
+        e1 = BracketEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.owner, entry_number=1)
+        e2 = BracketEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.p2, entry_number=1)
+
+        save_bracket_picks(e1, {"E-R64-1": self.duke.id}, championship_total_points_guess=140)
+        save_bracket_picks(e2, {"E-R64-1": self.duke.id}, championship_total_points_guess=151)
+
+        # Actual championship total = 78 + 72 = 150 -> e2 (diff 1) beats e1 (diff 10)
+        champ_game.home_score, champ_game.away_score, champ_game.is_final = 78, 72, True
+        champ_game.save()
+
+        e1.refresh_from_db()
+        e2.refresh_from_db()
+        self.assertEqual(e2.tiebreak_diff, 1)
+        self.assertEqual(e1.tiebreak_diff, 10)
+        self.assertEqual(e2.rank, 1)
+        self.assertEqual(e1.rank, 2)
+
+    def test_lock_and_tree_consistency_validation(self):
+        build_or_sync_bracket_for_season(self.season)
+        e1 = BracketEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.owner, entry_number=1)
+
+        # Cannot pick Vermont in E-R32-1 if you picked Duke to win E-R64-1
+        with self.assertRaises(BracketValidationError):
+            save_bracket_picks(e1, {"E-R64-1": self.duke.id, "E-R32-1": self.vermont.id})
+
+        # Lock via manual lock_at in the past
+        self.rules.lock_at = timezone.now() - timedelta(minutes=5)
+        self.rules.save()
+        with self.assertRaises(BracketValidationError):
+            save_bracket_picks(e1, {"E-R64-1": self.duke.id})
+
+
+class MarchMadnessSurvivorEngineTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch("cfb.tasks.queue_team_records_update"))
+        self.cbb = Sport.objects.get(slug="cbb")
+        self.season = Season.objects.create(sport=self.cbb, year=2026, name="2026 CBB", is_active=True)
+        self.owner = User.objects.create_user("s_owner", "so@example.com", "pass12345")
+        self.p2 = User.objects.create_user("s_player2", "sp2@example.com", "pass12345")
+        self.league = League.objects.create(name="Survivor Crew", created_by=self.owner)
+        LeagueMembership.objects.create(league=self.league, user=self.owner, role="owner")
+        LeagueMembership.objects.create(league=self.league, user=self.p2, role="member")
+
+        self.pool = Pool.objects.create(
+            league=self.league,
+            sport=self.cbb,
+            pool_type=Pool.POOL_TYPE_SURVIVOR,
+            name="March Madness Survivor",
+        )
+        self.rules = SurvivorRules.objects.create(
+            pool=self.pool,
+            league=self.league,
+            season=self.season,
+            strikes_allowed=1,
+            picks_per_day=1,
+            allow_elite_8_same_day_combo=True,
+            prevent_team_reuse=True,
+        )
+
+        # Teams
+        self.duke = Team.objects.create(season=self.season, name="Duke", abbreviation="DUKE")
+        self.vermont = Team.objects.create(season=self.season, name="Vermont", abbreviation="UVM")
+        self.kansas = Team.objects.create(season=self.season, name="Kansas", abbreviation="KU")
+        self.akron = Team.objects.create(season=self.season, name="Akron", abbreviation="AKR")
+        self.houston = Team.objects.create(season=self.season, name="Houston", abbreviation="HOU")
+        self.gonzaga = Team.objects.create(season=self.season, name="Gonzaga", abbreviation="GONZ")
+        self.uconn = Team.objects.create(season=self.season, name="UConn", abbreviation="CONN")
+        self.purdue = Team.objects.create(season=self.season, name="Purdue", abbreviation="PUR")
+
+        # Tournament days: R64 Day 1 (future+2d), Elite 8 Day 1 (future+10d), Elite 8 Day 2 (future+11d)
+        base = timezone.localtime(timezone.now() + timedelta(days=2), ET).replace(hour=14, minute=0, second=0, microsecond=0)
+        self.r64_g1 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Round of 64",
+            home_team=self.duke,
+            away_team=self.vermont,
+            home_seed=1,
+            away_seed=16,
+            kickoff=base,
+        )
+        self.e8_d1_g1 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Elite 8",
+            home_team=self.kansas,
+            away_team=self.akron,
+            home_seed=2,
+            away_seed=10,
+            kickoff=base + timedelta(days=8),
+        )
+        self.e8_d1_g2 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Elite 8",
+            home_team=self.houston,
+            away_team=self.gonzaga,
+            home_seed=1,
+            away_seed=4,
+            kickoff=base + timedelta(days=8, hours=3),
+        )
+        self.e8_d2_g1 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Elite 8",
+            home_team=self.uconn,
+            away_team=self.purdue,
+            home_seed=1,
+            away_seed=2,
+            kickoff=base + timedelta(days=9),
+        )
+
+        build_or_sync_survivor_days(self.season)
+        self.day_r64 = SurvivorDay.objects.get(season=self.season, tournament_round="Round of 64")
+        self.day_e8_1 = SurvivorDay.objects.get(season=self.season, is_elite_8_day_1=True)
+        self.day_e8_2 = SurvivorDay.objects.get(season=self.season, is_elite_8_day_2=True)
+
+        self.e1 = SurvivorEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.owner, entry_number=1)
+        self.e2 = SurvivorEntry.objects.create(pool=self.pool, league=self.league, season=self.season, user=self.p2, entry_number=1)
+
+    def test_elite_8_same_day_two_team_combo_covers_both_days(self):
+        # Day 1 (R64): Owner picks Duke and wins
+        submit_survivor_pick(self.e1, self.day_r64, self.r64_g1, self.duke)
+        self.r64_g1.home_score, self.r64_g1.away_score, self.r64_g1.is_final = 85, 58, True
+        self.r64_g1.save()
+
+        # Elite 8 Day 1: Owner picks Kansas (primary) + Houston (covers_next_day=True)
+        submit_survivor_pick(self.e1, self.day_e8_1, self.e8_d1_g1, self.kansas)
+        # Cannot pick the opposing team in the SAME game as the 2nd combo pick
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_pick(self.e1, self.day_e8_1, self.e8_d1_g1, self.akron, covers_next_day=True)
+
+        submit_survivor_pick(self.e1, self.day_e8_1, self.e8_d1_g2, self.houston, covers_next_day=True)
+        self.assertTrue(is_day_covered_by_elite_8_combo(self.e1, self.day_e8_2))
+
+        # Picking on Elite 8 Day 2 is blocked because Day 2 is already covered!
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_pick(self.e1, self.day_e8_2, self.e8_d2_g1, self.uconn)
+
+        # Both Elite 8 Day 1 combo picks win!
+        self.e8_d1_g1.home_score, self.e8_d1_g1.away_score, self.e8_d1_g1.is_final = 76, 68, True
+        self.e8_d1_g1.save()
+        self.e8_d1_g2.home_score, self.e8_d1_g2.away_score, self.e8_d1_g2.is_final = 80, 72, True
+        self.e8_d1_g2.save()
+
+        # Even after Elite 8 Day 2 tips off with NO Day 2 pick, owner survives BOTH Elite 8 days (3 total)!
+        after_e8_d2 = self.e8_d2_g1.kickoff + timedelta(hours=3)
+        grade_and_rank_survivor_pool(self.pool, self.season, now=after_e8_d2)
+        self.e1.refresh_from_db()
+        self.assertTrue(self.e1.is_alive)
+        self.assertEqual(self.e1.strikes, 0)
+        self.assertEqual(self.e1.days_survived, 3)
+
+    def test_elite_8_combo_losing_one_game_eliminates_entry(self):
+        submit_survivor_pick(self.e1, self.day_r64, self.r64_g1, self.duke)
+        self.r64_g1.home_score, self.r64_g1.away_score, self.r64_g1.is_final = 85, 58, True
+        self.r64_g1.save()
+
+        submit_survivor_pick(self.e1, self.day_e8_1, self.e8_d1_g1, self.kansas)
+        submit_survivor_pick(self.e1, self.day_e8_1, self.e8_d1_g2, self.houston, covers_next_day=True)
+
+        # Kansas wins, Houston loses -> 1 strike -> eliminated!
+        self.e8_d1_g1.home_score, self.e8_d1_g1.away_score, self.e8_d1_g1.is_final = 76, 68, True
+        self.e8_d1_g1.save()
+        self.e8_d1_g2.home_score, self.e8_d1_g2.away_score, self.e8_d1_g2.is_final = 64, 70, True
+        self.e8_d1_g2.save()
+
+        self.e1.refresh_from_db()
+        self.assertFalse(self.e1.is_alive)
+        self.assertEqual(self.e1.strikes, 1)
+        self.assertEqual(self.e1.eliminated_on_day, self.day_e8_1)
+
+    def test_team_reuse_lockout_and_combo_rule_toggle(self):
+        # Create a 2nd game featuring Duke on Elite 8 Day 1
+        duke_e8 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Elite 8",
+            home_team=self.duke,
+            away_team=self.gonzaga,
+            home_seed=1,
+            away_seed=4,
+            kickoff=self.e8_d1_g1.kickoff + timedelta(hours=1),
+        )
+        submit_survivor_pick(self.e1, self.day_r64, self.r64_g1, self.duke)
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_pick(self.e1, self.day_e8_1, duke_e8, self.duke)
+
+        # Disable Elite 8 combo rule -> covers_next_day should be rejected
+        self.rules.allow_elite_8_same_day_combo = False
+        self.rules.save()
+        submit_survivor_pick(self.e1, self.day_e8_1, self.e8_d1_g1, self.kansas)
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_pick(self.e1, self.day_e8_1, self.e8_d1_g2, self.houston, covers_next_day=True)
+
+    def test_remove_pick_and_missed_day_elimination(self):
+        pick = submit_survivor_pick(self.e2, self.day_r64, self.r64_g1, self.duke)
+        remove_survivor_pick(self.e2, pick.id)
+        self.assertEqual(self.e2.picks.count(), 0)
+
+        # Once R64 games start with no pick -> missed-day strike eliminates e2
+        grade_and_rank_survivor_pool(self.pool, self.season, now=self.r64_g1.kickoff + timedelta(minutes=10))
+        self.e2.refresh_from_db()
+        self.assertFalse(self.e2.is_alive)
+        self.assertEqual(self.e2.strikes, 1)
+        self.assertEqual(self.e2.eliminated_on_day, self.day_r64)
+
+
+@override_settings(
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    }
+)
+class PoolGamesViewsAndRoutingTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch("cfb.tasks.queue_team_records_update"))
+        self.cbb = Sport.objects.get(slug="cbb")
+        self.season = Season.objects.create(sport=self.cbb, year=2026, name="2026 CBB", is_active=True)
+        self.owner = User.objects.create_user("pv_owner", "pvo@example.com", "pass12345")
+        self.league = League.objects.create(name="March Madness HQ", created_by=self.owner)
+        LeagueMembership.objects.create(league=self.league, user=self.owner, role="owner")
+        self.client.force_login(self.owner)
+
+        self.duke = Team.objects.create(season=self.season, name="Duke", abbreviation="DUKE")
+        self.vermont = Team.objects.create(season=self.season, name="Vermont", abbreviation="UVM")
+        self.g1 = Game.objects.create(
+            season=self.season,
+            tournament="NCAA",
+            tournament_round="Round of 64",
+            tournament_region="East",
+            home_team=self.duke,
+            away_team=self.vermont,
+            home_seed=1,
+            away_seed=16,
+            kickoff=timezone.now() + timedelta(days=3),
+        )
+
+    def test_create_bracket_and_survivor_pools_and_route_all_tabs(self):
+        # Create Bracket pool via UI endpoint (even if cfb sent, auto-aligns to cbb)
+        resp = self.client.post(
+            reverse("league_pool_create", args=[self.league.id]),
+            {"sport": "cfb", "pool_type": "bracket", "name": "Office Bracket"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        bracket_pool = Pool.objects.get(league=self.league, name="Office Bracket")
+        self.assertEqual(bracket_pool.sport, self.cbb)
+        self.assertTrue(BracketRules.objects.filter(pool=bracket_pool, season=self.season).exists())
+
+        # Create Survivor pool
+        resp = self.client.post(
+            reverse("league_pool_create", args=[self.league.id]),
+            {"sport": "cbb", "pool_type": "survivor", "name": "Office Survivor"},
+        )
+        self.assertEqual(resp.status_code, 302)
+        survivor_pool = Pool.objects.get(league=self.league, name="Office Survivor")
+        self.assertTrue(SurvivorRules.objects.filter(pool=survivor_pool, season=self.season).exists())
+
+        # Bracket routes: home, picks, live, standings, settings
+        for route in ("home", "picks", "live", "standings", "settings"):
+            r = self.client.get(reverse(route), {"league_id": self.league.id, "pool_id": bracket_pool.id})
+            self.assertEqual(r.status_code, 200, f"Bracket {route} failed")
+
+        # Sync bracket tree & save bracket via JSON endpoint
+        self.assertEqual(self.client.post(reverse("bracket_sync_tree", args=[bracket_pool.id])).status_code, 302)
+        entry = BracketEntry.objects.get(pool=bracket_pool, user=self.owner)
+        save_resp = self.client.post(
+            reverse("bracket_save", args=[bracket_pool.id]),
+            data=json.dumps({
+                "entry_id": entry.id,
+                "picks": {"E-R64-1": self.duke.id},
+                "championship_total_points_guess": 144,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(save_resp.status_code, 200)
+        self.assertTrue(save_resp.json()["ok"])
+        self.assertEqual(save_resp.json()["picks_count"], 1)
+
+        # Save Bracket Rules (enable ATS + seed diff upset bonus + 3 entries)
+        rules_resp = self.client.post(
+            reverse("bracket_save_rules", args=[bracket_pool.id]),
+            {
+                "points_round_64": "2",
+                "points_round_32": "4",
+                "points_sweet_16": "8",
+                "points_elite_8": "16",
+                "points_final_four": "32",
+                "points_championship": "64",
+                "against_the_spread_enabled": "on",
+                "force_hooks": "on",
+                "upset_bonus_mode": "seed_diff",
+                "upset_seed_multiplier": "2",
+                "tiebreaker_enabled": "on",
+                "max_entries_per_user": "3",
+                "entry_fee": "25.00",
+                "payout_place_1": "70",
+                "payout_place_2": "30",
+            },
+        )
+        self.assertEqual(rules_resp.status_code, 302)
+        rules = BracketRules.objects.get(pool=bracket_pool, season=self.season)
+        self.assertEqual(rules.points_championship, 64)
+        self.assertTrue(rules.against_the_spread_enabled)
+        self.assertEqual(rules.upset_bonus_mode, BracketRules.UPSET_SEED_DIFF)
+        self.assertEqual(rules.max_entries_per_user, 3)
+
+        # Survivor routes: home, picks, live, standings, settings
+        for route in ("home", "picks", "live", "standings", "settings"):
+            r = self.client.get(reverse(route), {"league_id": self.league.id, "pool_id": survivor_pool.id})
+            self.assertEqual(r.status_code, 200, f"Survivor {route} failed")
+
+        # Submit a survivor pick through the view
+        s_entry = SurvivorEntry.objects.get(pool=survivor_pool, user=self.owner)
+        s_day = SurvivorDay.objects.get(season=self.season)
+        pick_resp = self.client.post(
+            reverse("survivor_pick_submit", args=[survivor_pool.id]),
+            {
+                "entry_id": s_entry.id,
+                "day_id": s_day.id,
+                "game_id": self.g1.id,
+                "team_id": self.duke.id,
+            },
+        )
+        self.assertEqual(pick_resp.status_code, 302)
+        self.assertTrue(SurvivorPick.objects.filter(entry=s_entry, picked_team=self.duke).exists())
+
+        # Save Survivor Rules
+        s_rules_resp = self.client.post(
+            reverse("survivor_save_rules", args=[survivor_pool.id]),
+            {
+                "max_entries_per_user": "2",
+                "strikes_allowed": "2",
+                "picks_per_day": "1",
+                "allow_elite_8_same_day_combo": "on",
+                "prevent_team_reuse": "on",
+                "auto_eliminate_missed_day": "on",
+                "entry_fee": "10.00",
+                "payout_place_1": "100",
+            },
+        )
+        self.assertEqual(s_rules_resp.status_code, 302)
+        s_rules = SurvivorRules.objects.get(pool=survivor_pool, season=self.season)
+        self.assertEqual(s_rules.strikes_allowed, 2)
+        self.assertTrue(s_rules.allow_elite_8_same_day_combo)

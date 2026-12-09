@@ -116,14 +116,14 @@ class SportAndPoolModelTests(TestCase):
         )
         self.assertEqual(w1.display_name, "Week 1")
 
-    def test_pool_type_registry_declares_future_march_madness_modes(self):
+    def test_pool_type_registry_declares_march_madness_modes(self):
         specs = {spec.slug: spec for spec in list_pool_types()}
         self.assertIn("pickem", specs)
         self.assertIn("bracket", specs)
         self.assertIn("survivor", specs)
         self.assertTrue(specs["pickem"].is_implemented)
-        self.assertFalse(specs["bracket"].is_implemented)
-        self.assertFalse(specs["survivor"].is_implemented)
+        self.assertTrue(specs["bracket"].is_implemented)
+        self.assertTrue(specs["survivor"].is_implemented)
 
 
 class MultiPoolLeagueIsolationTests(TestCase):

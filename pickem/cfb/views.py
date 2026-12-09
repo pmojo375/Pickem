@@ -105,11 +105,31 @@ def _user_entry_fee_statuses(user, user_leagues, active_season=None):
     if not seasons:
         return []
 
-    rules_with_fee = LeagueRules.objects.filter(
-        league_id__in=league_ids,
-        season__in=seasons,
-        entry_fee__gt=0,
-    ).select_related("league", "pool__sport", "season")
+    from .models import BracketRules, SurvivorRules
+
+    rules_with_fee = (
+        list(
+            LeagueRules.objects.filter(
+                league_id__in=league_ids,
+                season__in=seasons,
+                entry_fee__gt=0,
+            ).select_related("league", "pool__sport", "season")
+        )
+        + list(
+            BracketRules.objects.filter(
+                league_id__in=league_ids,
+                season__in=seasons,
+                entry_fee__gt=0,
+            ).select_related("league", "pool__sport", "season")
+        )
+        + list(
+            SurvivorRules.objects.filter(
+                league_id__in=league_ids,
+                season__in=seasons,
+                entry_fee__gt=0,
+            ).select_related("league", "pool__sport", "season")
+        )
+    )
     payment_by_pool_season = {
         (pool_id, season_id): {"paid": paid, "paid_receipt_dismissed": dismissed}
         for pool_id, season_id, paid, dismissed in MemberSeasonPayment.objects.filter(
@@ -434,6 +454,13 @@ def home_view(request):
                 "ats_enabled": bool(league_rules and league_rules.against_the_spread_enabled),
             })
 
+            if pool.pool_type == Pool.POOL_TYPE_BRACKET:
+                from . import pool_views as _pool_views
+                context["bracket_summary"] = _pool_views.get_bracket_home_summary(pool, active_season, request.user)
+            elif pool.pool_type == Pool.POOL_TYPE_SURVIVOR:
+                from . import pool_views as _pool_views
+                context["survivor_summary"] = _pool_views.get_survivor_home_summary(pool, active_season, request.user)
+
     return render(request, "cfb/home.html", context)
 
 
@@ -454,6 +481,17 @@ def picks_view(request):
             "current_period": current_week,
         }
         return render(request, "cfb/picks.html", context)
+
+    if pool.pool_type == Pool.POOL_TYPE_BRACKET:
+        from . import pool_views as _pool_views
+        return _pool_views.render_bracket_picks(
+            request, league, user_leagues, pool, league_pools, _active_season_for_pool(pool)
+        )
+    if pool.pool_type == Pool.POOL_TYPE_SURVIVOR:
+        from . import pool_views as _pool_views
+        return _pool_views.render_survivor_picks(
+            request, league, user_leagues, pool, league_pools, _active_season_for_pool(pool)
+        )
 
     if request.method == "POST":
         new_count = 0
@@ -869,6 +907,11 @@ def live_view(request):
 
     pool, league_pools = _resolve_pool_for_league(request, league)
     active_season = _active_season_for_pool(pool)
+    if pool and pool.pool_type in (Pool.POOL_TYPE_BRACKET, Pool.POOL_TYPE_SURVIVOR):
+        from . import pool_views as _pool_views
+        return _pool_views.render_tournament_live(
+            request, league, user_leagues, pool, league_pools, active_season
+        )
     pool_filter = {"pool": pool} if pool else {"league": league}
     
     # Keep last period's results until the first start in this pool's slate.
@@ -1562,6 +1605,17 @@ def standings_view(request):
     }
     
     if league:
+        if pool and pool.pool_type == Pool.POOL_TYPE_BRACKET:
+            from . import pool_views as _pool_views
+            return _pool_views.render_bracket_standings(
+                request, league, user_leagues, pool, league_pools, _active_season_for_pool(pool)
+            )
+        if pool and pool.pool_type == Pool.POOL_TYPE_SURVIVOR:
+            from . import pool_views as _pool_views
+            return _pool_views.render_survivor_standings(
+                request, league, user_leagues, pool, league_pools, _active_season_for_pool(pool)
+            )
+
         pool_filter = {"pool": pool} if pool else {"league": league}
         lg_selection_filter = (
             {"league_selections__pool": pool}
@@ -2474,6 +2528,17 @@ def settings_view(request):
         return render(request, "cfb/settings.html", context)
 
     pool, league_pools = _resolve_pool_for_league(request, league, include_inactive=True)
+    if pool and pool.pool_type == Pool.POOL_TYPE_BRACKET:
+        from . import pool_views as _pool_views
+        return _pool_views.render_bracket_settings(
+            request, league, manageable_leagues, pool, league_pools, _active_season_for_pool(pool)
+        )
+    if pool and pool.pool_type == Pool.POOL_TYPE_SURVIVOR:
+        from . import pool_views as _pool_views
+        return _pool_views.render_survivor_settings(
+            request, league, manageable_leagues, pool, league_pools, _active_season_for_pool(pool)
+        )
+
     pool_filter = {"pool": pool} if pool else {"league": league}
     
     if request.method == "POST":
@@ -3632,6 +3697,18 @@ def league_pool_create_view(request, league_id):
         messages.error(request, "Please select a valid pool type.")
         return redirect("league_detail", league_id=league.id)
 
+    from .services.pools import get_pool_type_spec
+
+    spec = get_pool_type_spec(pool_type)
+    if spec.supported_sports and sport.slug not in spec.supported_sports:
+        # Automatically align to supported sport (e.g. CBB for March Madness Bracket/Survivor)
+        aligned_sport = Sport.objects.filter(slug__in=spec.supported_sports, is_active=True).first()
+        if aligned_sport:
+            sport = aligned_sport
+        else:
+            messages.error(request, f"{spec.name} is not supported for {sport.name}.")
+            return redirect("league_detail", league_id=league.id)
+
     pool_name = custom_name or f"{sport.short_name} {valid_pool_types[pool_type]}"
     pool = Pool.objects.create(
         league=league,
@@ -3642,11 +3719,26 @@ def league_pool_create_view(request, league_id):
 
     active_season = Season.get_active(sport=sport)
     if active_season:
-        LeagueRules.objects.get_or_create(
-            pool=pool,
-            season=active_season,
-            defaults={"league": league},
-        )
+        if pool_type == Pool.POOL_TYPE_BRACKET:
+            from .models import BracketRules
+            BracketRules.objects.get_or_create(
+                pool=pool,
+                season=active_season,
+                defaults={"league": league},
+            )
+        elif pool_type == Pool.POOL_TYPE_SURVIVOR:
+            from .models import SurvivorRules
+            SurvivorRules.objects.get_or_create(
+                pool=pool,
+                season=active_season,
+                defaults={"league": league},
+            )
+        else:
+            LeagueRules.objects.get_or_create(
+                pool=pool,
+                season=active_season,
+                defaults={"league": league},
+            )
 
     logger.info(
         "league_pool_created league=%s pool=%s sport=%s pool_type=%s",

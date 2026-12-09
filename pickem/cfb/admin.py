@@ -1,5 +1,9 @@
 from django.contrib import admin
 from .models import (
+    BracketEntry,
+    BracketPick,
+    BracketRules,
+    BracketSlot,
     Game,
     GameSpread,
     League,
@@ -18,6 +22,10 @@ from .models import (
     Ranking,
     Season,
     Sport,
+    SurvivorDay,
+    SurvivorEntry,
+    SurvivorPick,
+    SurvivorRules,
     Team,
     TeamStat,
     UserAnnouncementDismissal,
@@ -414,3 +422,82 @@ class UserProfileAdmin(admin.ModelAdmin):
     list_display = ("user", "secondary_email")
     search_fields = ("user__username", "user__email", "secondary_email")
     autocomplete_fields = ("user",)
+
+
+@admin.register(BracketRules)
+class BracketRulesAdmin(admin.ModelAdmin):
+    list_display = (
+        "pool",
+        "season",
+        "against_the_spread_enabled",
+        "upset_bonus_mode",
+        "max_entries_per_user",
+        "lock_at",
+    )
+    list_filter = ("season", "against_the_spread_enabled", "upset_bonus_mode")
+    search_fields = ("pool__name", "league__name")
+    autocomplete_fields = ("pool", "league", "season")
+
+
+@admin.register(BracketSlot)
+class BracketSlotAdmin(admin.ModelAdmin):
+    list_display = ("season", "slot_code", "round_number", "region", "top_team", "bottom_team", "winner", "locked_top_spread")
+    list_filter = ("season", "round_number", "region")
+    search_fields = ("slot_code", "top_team__name", "bottom_team__name")
+    autocomplete_fields = ("season", "next_slot", "top_team", "bottom_team", "game", "winner")
+
+
+@admin.register(BracketEntry)
+class BracketEntryAdmin(admin.ModelAdmin):
+    list_display = ("display_name", "pool", "season", "user", "points", "upset_bonus_points", "max_possible_points", "rank", "is_submitted")
+    list_filter = ("season", "is_submitted", "pool")
+    search_fields = ("name", "user__username", "pool__name")
+    autocomplete_fields = ("pool", "league", "season", "user")
+
+
+@admin.register(BracketPick)
+class BracketPickAdmin(admin.ModelAdmin):
+    list_display = ("entry", "slot", "picked_team", "picked_seed", "is_correct", "is_eliminated", "points_awarded")
+    list_filter = ("slot__round_number", "is_correct", "is_eliminated")
+    search_fields = ("entry__name", "picked_team__name", "slot__slot_code")
+    autocomplete_fields = ("entry", "slot", "picked_team")
+
+
+@admin.register(SurvivorRules)
+class SurvivorRulesAdmin(admin.ModelAdmin):
+    list_display = (
+        "pool",
+        "season",
+        "strikes_allowed",
+        "picks_per_day",
+        "allow_elite_8_same_day_combo",
+        "against_the_spread_enabled",
+    )
+    list_filter = ("season", "allow_elite_8_same_day_combo", "against_the_spread_enabled")
+    search_fields = ("pool__name", "league__name")
+    autocomplete_fields = ("pool", "league", "season")
+
+
+@admin.register(SurvivorDay)
+class SurvivorDayAdmin(admin.ModelAdmin):
+    list_display = ("season", "day_number", "play_date", "name", "tournament_round", "is_first_four", "is_elite_8_day_1", "is_elite_8_day_2")
+    list_filter = ("season", "is_first_four", "is_elite_8_day_1", "is_elite_8_day_2")
+    search_fields = ("name", "tournament_round")
+    autocomplete_fields = ("season",)
+
+
+@admin.register(SurvivorEntry)
+class SurvivorEntryAdmin(admin.ModelAdmin):
+    list_display = ("display_name", "pool", "season", "user", "is_alive", "strikes", "days_survived", "rank")
+    list_filter = ("season", "is_alive", "pool")
+    search_fields = ("name", "user__username", "pool__name")
+    autocomplete_fields = ("pool", "league", "season", "user", "eliminated_on_day")
+
+
+@admin.register(SurvivorPick)
+class SurvivorPickAdmin(admin.ModelAdmin):
+    list_display = ("entry", "day", "picked_team", "picked_seed", "covers_next_day", "is_correct")
+    list_filter = ("covers_next_day", "is_correct", "day")
+    search_fields = ("entry__name", "picked_team__name", "day__name")
+    autocomplete_fields = ("entry", "day", "game", "picked_team")
+

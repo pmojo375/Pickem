@@ -1511,3 +1511,441 @@ class WeeklyPickPush(models.Model):
         sport = self.period.season.sport if self.period_id else None
         _sync_pool_and_league(self, sport=sport)
         super().save(*args, **kwargs)
+
+
+# ============================================================================
+# March Madness Bracket Challenge Models
+# ============================================================================
+
+
+def _default_payout_places():
+    return [{"place": 1, "pct": 100}]
+
+
+class BracketRules(models.Model):
+    """Per-pool, per-season configuration for a March Madness Bracket Challenge."""
+
+    UPSET_NONE = "none"
+    UPSET_FLAT = "flat"
+    UPSET_SEED_DIFF = "seed_diff"
+    UPSET_BONUS_CHOICES = [
+        (UPSET_NONE, "Off"),
+        (UPSET_FLAT, "Flat Bonus per Upset"),
+        (UPSET_SEED_DIFF, "Seed Difference Bonus (Winner Seed - Loser Seed)"),
+    ]
+
+    pool = models.ForeignKey(Pool, on_delete=models.CASCADE, related_name="bracket_rules")
+    league = models.ForeignKey(League, on_delete=models.CASCADE, related_name="bracket_rules")
+    season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="bracket_rules")
+
+    # Points per round (classic 1-2-4-8-16-32 defaults)
+    points_round_64 = models.PositiveIntegerField(default=1)
+    points_round_32 = models.PositiveIntegerField(default=2)
+    points_sweet_16 = models.PositiveIntegerField(default=4)
+    points_elite_8 = models.PositiveIntegerField(default=8)
+    points_final_four = models.PositiveIntegerField(default=16)
+    points_championship = models.PositiveIntegerField(default=32)
+
+    # Against the Spread (ATS) scoring option
+    against_the_spread_enabled = models.BooleanField(
+        default=False,
+        help_text="Score bracket picks against locked round spreads (falls back to straight-up if no line is posted).",
+    )
+    force_hooks = models.BooleanField(
+        default=False,
+        help_text="Convert whole-number spreads to half-point hooks to eliminate pushes.",
+    )
+
+    # Upset bonus scoring
+    upset_bonus_mode = models.CharField(
+        max_length=16,
+        choices=UPSET_BONUS_CHOICES,
+        default=UPSET_NONE,
+    )
+    upset_bonus_points = models.PositiveIntegerField(
+        default=0,
+        help_text="Flat bonus points per upset (when mode is Flat Bonus).",
+    )
+    upset_seed_multiplier = models.PositiveIntegerField(
+        default=1,
+        help_text="Multiplier for (winner_seed - loser_seed) when mode is Seed Difference Bonus.",
+    )
+
+    # Tiebreaker & entries
+    tiebreaker_enabled = models.BooleanField(
+        default=True,
+        help_text="Use Championship game combined total points guess as primary tiebreaker.",
+    )
+    max_entries_per_user = models.PositiveSmallIntegerField(
+        default=1,
+        help_text="Maximum number of brackets each member can submit.",
+    )
+    lock_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Optional manual lock timestamp. Defaults to earliest Round of 64 tipoff.",
+    )
+
+    # Entry fee & payouts
+    entry_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    payout_places = models.JSONField(default=_default_payout_places, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("pool", "season")
+        verbose_name = "Bracket Rules"
+        verbose_name_plural = "Bracket Rules"
+
+    def points_for_round(self, round_number: int) -> int:
+        mapping = {
+            1: self.points_round_64,
+            2: self.points_round_32,
+            3: self.points_sweet_16,
+            4: self.points_elite_8,
+            5: self.points_final_four,
+            6: self.points_championship,
+        }
+        return int(mapping.get(round_number, 0))
+
+    def save(self, *args, **kwargs):
+        sport = self.season.sport if self.season_id else None
+        _sync_pool_and_league(self, sport=sport)
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"Bracket Rules: {self.pool} ({self.season.year})"
+
+
+class BracketSlot(models.Model):
+    """One of the 63 matchup slots in a season's NCAA Tournament bracket tree."""
+
+    ROUND_LABELS = {
+        1: "Round of 64",
+        2: "Round of 32",
+        3: "Sweet 16",
+        4: "Elite 8",
+        5: "Final Four",
+        6: "Championship",
+    }
+
+    SIDE_TOP = "top"
+    SIDE_BOTTOM = "bottom"
+    SIDE_CHOICES = [
+        ("", "None"),
+        (SIDE_TOP, "Top"),
+        (SIDE_BOTTOM, "Bottom"),
+    ]
+
+    season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="bracket_slots")
+    slot_code = models.CharField(max_length=24, help_text="Stable code e.g. E-R64-1, FF-1, CHAMP")
+    round_number = models.PositiveSmallIntegerField(help_text="1=R64, 2=R32, 3=S16, 4=E8, 5=F4, 6=Champ")
+    region = models.CharField(max_length=32, blank=True, default="")
+    slot_order = models.PositiveSmallIntegerField(default=1)
+
+    next_slot = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="feeder_slots",
+    )
+    next_slot_side = models.CharField(max_length=8, choices=SIDE_CHOICES, blank=True, default="")
+
+    top_team = models.ForeignKey(
+        Team, on_delete=models.SET_NULL, null=True, blank=True, related_name="bracket_top_slots"
+    )
+    top_seed = models.PositiveSmallIntegerField(null=True, blank=True)
+    bottom_team = models.ForeignKey(
+        Team, on_delete=models.SET_NULL, null=True, blank=True, related_name="bracket_bottom_slots"
+    )
+    bottom_seed = models.PositiveSmallIntegerField(null=True, blank=True)
+
+    game = models.OneToOneField(
+        Game,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="bracket_slot_obj",
+    )
+    locked_top_spread = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Locked spread from top_team perspective (negative = top_team favored).",
+    )
+    winner = models.ForeignKey(
+        Team, on_delete=models.SET_NULL, null=True, blank=True, related_name="bracket_won_slots"
+    )
+
+    class Meta:
+        unique_together = ("season", "slot_code")
+        ordering = ["round_number", "region", "slot_order"]
+        indexes = [
+            models.Index(fields=["season", "round_number"]),
+        ]
+
+    @property
+    def round_name(self) -> str:
+        return self.ROUND_LABELS.get(self.round_number, f"Round {self.round_number}")
+
+    def __str__(self) -> str:
+        return f"{self.season.year} {self.slot_code} ({self.round_name})"
+
+
+class BracketEntry(models.Model):
+    """A member's filled-out bracket for a Bracket Challenge pool."""
+
+    pool = models.ForeignKey(Pool, on_delete=models.CASCADE, related_name="bracket_entries")
+    league = models.ForeignKey(League, on_delete=models.CASCADE, related_name="bracket_entries")
+    season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="bracket_entries")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="bracket_entries")
+
+    entry_number = models.PositiveSmallIntegerField(default=1)
+    name = models.CharField(max_length=100, blank=True, default="")
+    championship_total_points_guess = models.PositiveIntegerField(null=True, blank=True)
+    is_submitted = models.BooleanField(default=False)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+
+    # Cached scoring summary
+    points = models.IntegerField(default=0)
+    base_points = models.IntegerField(default=0)
+    upset_bonus_points = models.IntegerField(default=0)
+    max_possible_points = models.IntegerField(default=0)
+    correct_picks = models.PositiveIntegerField(default=0)
+    incorrect_picks = models.PositiveIntegerField(default=0)
+    round_points = models.JSONField(default=dict, blank=True)
+    tiebreak_diff = models.IntegerField(null=True, blank=True)
+    rank = models.PositiveIntegerField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("pool", "season", "user", "entry_number")
+        ordering = ["-points", "tiebreak_diff", "-max_possible_points", "submitted_at", "id"]
+        indexes = [
+            models.Index(fields=["pool", "season", "points"]),
+        ]
+
+    @property
+    def display_name(self) -> str:
+        if self.name:
+            return self.name
+        return f"{self.user.username} #{self.entry_number}"
+
+    def save(self, *args, **kwargs):
+        sport = self.season.sport if self.season_id else None
+        _sync_pool_and_league(self, sport=sport)
+        if not self.name and self.user_id:
+            self.name = f"{self.user.username}'s Bracket #{self.entry_number}"
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.display_name} ({self.pool})"
+
+
+class BracketPick(models.Model):
+    """A single slot pick inside a BracketEntry."""
+
+    entry = models.ForeignKey(BracketEntry, on_delete=models.CASCADE, related_name="picks")
+    slot = models.ForeignKey(BracketSlot, on_delete=models.CASCADE, related_name="picks")
+    picked_team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name="bracket_picks")
+    picked_seed = models.PositiveSmallIntegerField(null=True, blank=True)
+
+    is_correct = models.BooleanField(null=True, blank=True)
+    is_eliminated = models.BooleanField(default=False)
+    base_points_awarded = models.IntegerField(default=0)
+    upset_bonus_awarded = models.IntegerField(default=0)
+    points_awarded = models.IntegerField(default=0)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("entry", "slot")
+        indexes = [
+            models.Index(fields=["entry", "slot"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.entry.display_name}: {self.slot.slot_code} -> {self.picked_team.name}"
+
+
+# ============================================================================
+# March Madness Daily Survivor Pool Models
+# ============================================================================
+
+
+class SurvivorRules(models.Model):
+    """Per-pool, per-season configuration for a March Madness Daily Survivor pool."""
+
+    pool = models.ForeignKey(Pool, on_delete=models.CASCADE, related_name="survivor_rules")
+    league = models.ForeignKey(League, on_delete=models.CASCADE, related_name="survivor_rules")
+    season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="survivor_rules")
+
+    max_entries_per_user = models.PositiveSmallIntegerField(default=1)
+    strikes_allowed = models.PositiveSmallIntegerField(
+        default=1,
+        help_text="Number of losses before elimination (1 = classic single elimination).",
+    )
+    picks_per_day = models.PositiveSmallIntegerField(
+        default=1,
+        help_text="Standard number of teams required each tournament day.",
+    )
+    allow_elite_8_same_day_combo = models.BooleanField(
+        default=True,
+        help_text="Allow picking 2 teams on Elite 8 Day 1 to cover both Elite 8 days (since games are split 2 per day).",
+    )
+    include_first_four = models.BooleanField(
+        default=False,
+        help_text="Require picks during First Four play-in days.",
+    )
+    prevent_team_reuse = models.BooleanField(
+        default=True,
+        help_text="Once a team is picked in an entry, it cannot be picked again for the rest of the tournament.",
+    )
+    against_the_spread_enabled = models.BooleanField(
+        default=False,
+        help_text="Grade survivor picks against the spread (falls back to straight-up if no line is posted).",
+    )
+    force_hooks = models.BooleanField(
+        default=False,
+        help_text="Convert whole-number spreads to half-point hooks to prevent pushes.",
+    )
+    require_pick_before_day_start = models.BooleanField(
+        default=False,
+        help_text="Lock all picks for a day at the day's first tipoff (otherwise each game locks at its own tipoff).",
+    )
+    auto_eliminate_missed_day = models.BooleanField(
+        default=True,
+        help_text="Count a missed day with no valid pick as a strike once all games on that day have started.",
+    )
+
+    entry_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    payout_places = models.JSONField(default=_default_payout_places, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("pool", "season")
+        verbose_name = "Survivor Rules"
+        verbose_name_plural = "Survivor Rules"
+
+    def save(self, *args, **kwargs):
+        sport = self.season.sport if self.season_id else None
+        _sync_pool_and_league(self, sport=sport)
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"Survivor Rules: {self.pool} ({self.season.year})"
+
+
+class SurvivorDay(models.Model):
+    """One play date in a season's March Madness tournament (e.g. R64 Day 1, Elite 8 Day 1)."""
+
+    season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="survivor_days")
+    day_number = models.PositiveSmallIntegerField(default=1)
+    play_date = models.DateField()
+    name = models.CharField(max_length=80)
+    tournament_round = models.CharField(max_length=64, blank=True, default="")
+    is_first_four = models.BooleanField(default=False)
+    is_elite_8_day_1 = models.BooleanField(default=False)
+    is_elite_8_day_2 = models.BooleanField(default=False)
+    first_tipoff = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = ("season", "play_date")
+        ordering = ["play_date", "day_number"]
+        indexes = [
+            models.Index(fields=["season", "play_date"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.year} {self.name} ({self.play_date})"
+
+
+class SurvivorEntry(models.Model):
+    """A member's entry in a March Madness Survivor pool."""
+
+    pool = models.ForeignKey(Pool, on_delete=models.CASCADE, related_name="survivor_entries")
+    league = models.ForeignKey(League, on_delete=models.CASCADE, related_name="survivor_entries")
+    season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="survivor_entries")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="survivor_entries")
+
+    entry_number = models.PositiveSmallIntegerField(default=1)
+    name = models.CharField(max_length=100, blank=True, default="")
+
+    is_alive = models.BooleanField(default=True)
+    strikes = models.PositiveSmallIntegerField(default=0)
+    eliminated_on_day = models.ForeignKey(
+        SurvivorDay,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="eliminated_entries",
+    )
+    days_survived = models.PositiveSmallIntegerField(default=0)
+    highest_seed_picked = models.PositiveSmallIntegerField(default=0)
+    rank = models.PositiveIntegerField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("pool", "season", "user", "entry_number")
+        ordering = ["-is_alive", "-days_survived", "strikes", "-highest_seed_picked", "id"]
+        indexes = [
+            models.Index(fields=["pool", "season", "is_alive"]),
+        ]
+
+    @property
+    def display_name(self) -> str:
+        if self.name:
+            return self.name
+        return f"{self.user.username} #{self.entry_number}"
+
+    def save(self, *args, **kwargs):
+        sport = self.season.sport if self.season_id else None
+        _sync_pool_and_league(self, sport=sport)
+        if not self.name and self.user_id:
+            self.name = f"{self.user.username}'s Survivor #{self.entry_number}"
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        status = "Alive" if self.is_alive else "Eliminated"
+        return f"{self.display_name} ({status})"
+
+
+class SurvivorPick(models.Model):
+    """A daily team pick inside a SurvivorEntry (supports 2-team Elite 8 Day 1 combo)."""
+
+    entry = models.ForeignKey(SurvivorEntry, on_delete=models.CASCADE, related_name="picks")
+    day = models.ForeignKey(SurvivorDay, on_delete=models.CASCADE, related_name="picks")
+    game = models.ForeignKey(Game, on_delete=models.CASCADE, related_name="survivor_picks")
+    picked_team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name="survivor_picks")
+    picked_seed = models.PositiveSmallIntegerField(null=True, blank=True)
+    covers_next_day = models.BooleanField(
+        default=False,
+        help_text="True for a second Elite 8 Day 1 pick that also satisfies Elite 8 Day 2.",
+    )
+    is_correct = models.BooleanField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("entry", "day", "picked_team")
+        ordering = ["day__play_date", "covers_next_day", "created_at"]
+        indexes = [
+            models.Index(fields=["entry", "day"]),
+            models.Index(fields=["game"]),
+        ]
+
+    def __str__(self) -> str:
+        suffix = " (covers next day)" if self.covers_next_day else ""
+        return f"{self.entry.display_name}: {self.day.name} -> {self.picked_team.name}{suffix}"
+

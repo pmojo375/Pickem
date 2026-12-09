@@ -1,0 +1,322 @@
+{% extends "cfb/base.html" %}
+{% load static %}
+{% load cfb_tags %}
+
+{% block title %}Survivor Picks - {{ current_pool.display_name }} | BigPicks{% endblock %}
+
+{% block content %}
+<div class="max-w-6xl mx-auto">
+    <!-- Header + League / Pool Switcher -->
+    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+        <div>
+            <h1 class="text-3xl md:text-4xl font-bold flex items-center gap-2">
+                <i class="fas fa-shield-halved text-secondary"></i>
+                <span>{{ current_pool.display_name }}</span>
+            </h1>
+            <p class="text-sm text-base-content/70 mt-1">
+                {{ current_league.name }}{% if active_season %} · {{ active_season.year }} March Madness Survivor{% endif %}
+                {% if rules and rules.against_the_spread_enabled %} · <span class="badge badge-info badge-sm">ATS Mode</span>{% endif %}
+                {% if rules and rules.allow_elite_8_same_day_combo %} · <span class="badge badge-accent badge-sm">Elite 8 2-Team Combo Enabled</span>{% endif %}
+            </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            {% if user_leagues.count > 1 %}
+            <select class="select select-bordered select-primary select-sm" data-league-selector>
+                {% for lg in user_leagues %}
+                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            {% if league_pools|length > 1 %}
+            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                {% for p in league_pools %}
+                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm">
+                <i class="fas fa-trophy mr-1"></i>Standings
+            </a>
+            {% if can_manage_this_league %}
+            <a href="/settings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-ghost btn-sm">
+                <i class="fas fa-cog mr-1"></i>Rules
+            </a>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if not active_season %}
+    <div class="alert alert-warning">
+        <i class="fas fa-exclamation-triangle"></i>
+        <span>No active {{ current_pool.sport.name }} season yet.</span>
+    </div>
+    {% else %}
+
+    <!-- Entry Status Banner -->
+    {% if active_entry %}
+    <div class="card bg-base-100 shadow-xl mb-6">
+        <div class="card-body p-4 md:p-5">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div class="flex flex-wrap items-center gap-3">
+                    {% if user_entries|length > 1 %}
+                    <select class="select select-bordered select-sm" onchange="window.location.href='/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id=' + this.value">
+                        {% for e in user_entries %}
+                        <option value="{{ e.id }}" {% if e.id == active_entry.id %}selected{% endif %}>
+                            {{ e.display_name }} ({% if e.is_alive %}Alive{% else %}Eliminated{% endif %})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    {% else %}
+                    <span class="font-bold text-lg">{{ active_entry.display_name }}</span>
+                    {% endif %}
+
+                    {% if active_entry.is_alive %}
+                    <span class="badge badge-success badge-lg gap-1"><i class="fas fa-heart"></i>Alive</span>
+                    {% else %}
+                    <span class="badge badge-error badge-lg gap-1"><i class="fas fa-skull"></i>Eliminated{% if active_entry.eliminated_on_day %} ({{ active_entry.eliminated_on_day.name }}){% endif %}</span>
+                    {% endif %}
+
+                    <span class="badge badge-outline">Strikes: {{ active_entry.strikes }} / {{ rules.strikes_allowed }}</span>
+                    <span class="badge badge-outline">Days Survived: {{ active_entry.days_survived }}</span>
+                    <span class="badge badge-ghost">Teams Used: {{ all_entry_picks|length }}</span>
+                </div>
+
+                {% if can_add_entry %}
+                <form method="post" action="{% url 'survivor_entry_create' current_pool.id %}">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-outline btn-sm">
+                        <i class="fas fa-plus mr-1"></i>New Entry ({{ user_entries|length }}/{{ rules.max_entries_per_user }})
+                    </button>
+                </form>
+                {% endif %}
+            </div>
+
+            {% if all_entry_picks %}
+            <div class="flex flex-wrap gap-1.5 mt-3 pt-3 border-t border-base-300 text-xs">
+                <span class="text-base-content/60 self-center mr-1">Pick History:</span>
+                {% for p in all_entry_picks %}
+                <span class="badge badge-sm {% if p.is_correct == True %}badge-success{% elif p.is_correct == False %}badge-error{% else %}badge-primary badge-outline{% endif %} gap-1">
+                    {{ p.day.play_date|date:"M j" }}: {% if p.picked_seed %}#{{ p.picked_seed }} {% endif %}{{ p.picked_team.name }}{% if p.covers_next_day %} (E8 Combo){% endif %}
+                </span>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if not day_tabs %}
+    <div class="alert alert-info">
+        <i class="fas fa-info-circle"></i>
+        <span>
+            No NCAA Tournament days have been loaded yet.
+            {% if can_manage_this_league %}
+            Once tournament games are synced, go to <a href="/settings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="link font-semibold">Survivor Settings</a> to sync days.
+            {% endif %}
+        </span>
+    </div>
+    {% else %}
+
+    <!-- Tournament Day Tabs -->
+    <div class="flex flex-wrap gap-2 mb-6">
+        {% for tab in day_tabs %}
+        <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}{% if active_entry %}&entry_id={{ active_entry.id }}{% endif %}&day_id={{ tab.day.id }}"
+           class="btn btn-sm {% if tab.is_selected %}btn-primary{% else %}btn-outline{% endif %} gap-1.5">
+            <span>{{ tab.day.name }}</span>
+            <span class="text-xs opacity-70">{{ tab.day.play_date|date:"M j" }}</span>
+            {% if tab.covered_by_combo %}
+            <span class="badge badge-accent badge-xs">Covered</span>
+            {% elif tab.picks %}
+            <span class="badge badge-success badge-xs">{{ tab.picks|length }}</span>
+            {% endif %}
+        </a>
+        {% endfor %}
+    </div>
+
+    {% if selected_day %}
+    <!-- Selected Day Header + Elite 8 Combo Info -->
+    <div class="mb-4 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+                <h2 class="text-2xl font-bold">{{ selected_day.name }}</h2>
+                <p class="text-sm text-base-content/70">
+                    {{ selected_day.play_date|date:"l, F j, Y" }} · Pick {{ rules.picks_per_day }} team{{ rules.picks_per_day|pluralize }} to survive and advance.
+                    {% if rules.prevent_team_reuse %}Each team can only be used once all tournament.{% endif %}
+                </p>
+            </div>
+
+            {% if day_picks %}
+            <div class="flex flex-wrap gap-2">
+                {% for p in day_picks %}
+                <div class="badge badge-primary badge-lg gap-2 py-3">
+                    <span>
+                        {% if p.covers_next_day %}<strong>E8 Day 2 Cover:</strong> {% else %}<strong>Your Pick:</strong> {% endif %}
+                        {% if p.picked_seed %}#{{ p.picked_seed }} {% endif %}{{ p.picked_team.name }}
+                    </span>
+                    {% if active_entry and active_entry.is_alive and not p.game.is_final %}
+                    <form method="post" action="{% url 'survivor_pick_remove' current_pool.id p.id %}" class="inline">
+                        {% csrf_token %}
+                        <button type="submit" class="hover:text-error" title="Remove pick">
+                            <i class="fas fa-times"></i>
+                        </button>
+                    </form>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+
+        {% if day_covered_by_combo %}
+        <div class="alert alert-success">
+            <i class="fas fa-check-double"></i>
+            <span>
+                <strong>Elite 8 Day 2 Covered!</strong> Your 2-team Elite 8 Day 1 combo pick already covers today — no pick needed on Day 2.
+            </span>
+        </div>
+        {% elif can_use_elite_8_combo %}
+        <div class="alert alert-info">
+            <i class="fas fa-bolt"></i>
+            <div>
+                <div class="font-bold">Elite 8 Two-Team Same-Day Option Available</div>
+                <div class="text-sm">
+                    Because Elite 8 games are split across 2 days (2 games per day), you can either pick <strong>1 team today and 1 team tomorrow</strong>, OR pick <strong>2 teams from 2 different games today</strong> to cover both Elite 8 days! Both teams must win to advance.
+                </div>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Games Grid for Selected Day -->
+    {% if not day_games_rows %}
+    <div class="alert alert-info">
+        <i class="fas fa-calendar"></i>
+        <span>Matchups for {{ selected_day.name }} will appear once the previous round concludes.</span>
+    </div>
+    {% else %}
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {% for row in day_games_rows %}
+        {% with game=row.game %}
+        <div class="card bg-base-100 shadow-lg border border-base-300">
+            <div class="card-body p-4 space-y-3">
+                <div class="flex items-center justify-between text-xs text-base-content/60">
+                    <span>
+                        {% if game.tournament_region %}{{ game.tournament_region }} Region · {% endif %}
+                        {{ game.kickoff|date:"g:i A T" }}
+                    </span>
+                    {% if game.is_final %}
+                    <span class="badge badge-ghost badge-sm">FINAL ({{ game.away_score }} - {{ game.home_score }})</span>
+                    {% elif row.is_locked %}
+                    <span class="badge badge-warning badge-sm"><i class="fas fa-lock mr-1"></i>Locked</span>
+                    {% else %}
+                    <span class="badge badge-success badge-outline badge-sm">Open</span>
+                    {% endif %}
+                </div>
+
+                <!-- Away Team Row -->
+                <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-base-200 {% if row.away_picked_primary or row.away_picked_combo %}ring-2 ring-primary{% endif %}">
+                    <div class="min-w-0">
+                        <div class="font-semibold flex items-center gap-1.5">
+                            {% if game.away_seed %}<span class="badge badge-sm badge-ghost font-mono">{{ game.away_seed }}</span>{% endif %}
+                            <span class="truncate">{{ game.away_team.name }}</span>
+                            {% if rules.against_the_spread_enabled and row.away_spread != None %}
+                            <span class="badge badge-info badge-xs font-mono">{{ row.away_spread|floatformat:1 }}</span>
+                            {% endif %}
+                        </div>
+                        {% if row.away_used %}
+                        <span class="text-xs text-warning"><i class="fas fa-ban mr-1"></i>Already used earlier</span>
+                        {% elif row.away_picked_primary %}
+                        <span class="text-xs text-primary font-semibold">Selected (Primary Pick)</span>
+                        {% elif row.away_picked_combo %}
+                        <span class="text-xs text-accent font-semibold">Selected (Elite 8 Day 2 Cover)</span>
+                        {% endif %}
+                    </div>
+
+                    {% if active_entry and active_entry.is_alive and not row.is_locked and not day_covered_by_combo and not row.away_used %}
+                    <div class="flex flex-wrap gap-1 shrink-0">
+                        <form method="post" action="{% url 'survivor_pick_submit' current_pool.id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="entry_id" value="{{ active_entry.id }}">
+                            <input type="hidden" name="day_id" value="{{ selected_day.id }}">
+                            <input type="hidden" name="game_id" value="{{ game.id }}">
+                            <input type="hidden" name="team_id" value="{{ game.away_team_id }}">
+                            <button type="submit" class="btn btn-xs {% if row.away_picked_primary %}btn-primary{% else %}btn-outline btn-primary{% endif %}">
+                                Pick
+                            </button>
+                        </form>
+                        {% if can_use_elite_8_combo and primary_pick and primary_pick.game_id != game.id %}
+                        <form method="post" action="{% url 'survivor_pick_submit' current_pool.id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="entry_id" value="{{ active_entry.id }}">
+                            <input type="hidden" name="day_id" value="{{ selected_day.id }}">
+                            <input type="hidden" name="game_id" value="{{ game.id }}">
+                            <input type="hidden" name="team_id" value="{{ game.away_team_id }}">
+                            <input type="hidden" name="covers_next_day" value="1">
+                            <button type="submit" class="btn btn-xs {% if row.away_picked_combo %}btn-accent{% else %}btn-outline btn-accent{% endif %}">
+                                + Cover Day 2
+                            </button>
+                        </form>
+                        {% endif %}
+                    </div>
+                    {% endif %}
+                </div>
+
+                <!-- Home Team Row -->
+                <div class="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-base-200 {% if row.home_picked_primary or row.home_picked_combo %}ring-2 ring-primary{% endif %}">
+                    <div class="min-w-0">
+                        <div class="font-semibold flex items-center gap-1.5">
+                            {% if game.home_seed %}<span class="badge badge-sm badge-ghost font-mono">{{ game.home_seed }}</span>{% endif %}
+                            <span class="truncate">{{ game.home_team.name }}</span>
+                            {% if rules.against_the_spread_enabled and row.home_spread != None %}
+                            <span class="badge badge-info badge-xs font-mono">{{ row.home_spread|floatformat:1 }}</span>
+                            {% endif %}
+                        </div>
+                        {% if row.home_used %}
+                        <span class="text-xs text-warning"><i class="fas fa-ban mr-1"></i>Already used earlier</span>
+                        {% elif row.home_picked_primary %}
+                        <span class="text-xs text-primary font-semibold">Selected (Primary Pick)</span>
+                        {% elif row.home_picked_combo %}
+                        <span class="text-xs text-accent font-semibold">Selected (Elite 8 Day 2 Cover)</span>
+                        {% endif %}
+                    </div>
+
+                    {% if active_entry and active_entry.is_alive and not row.is_locked and not day_covered_by_combo and not row.home_used %}
+                    <div class="flex flex-wrap gap-1 shrink-0">
+                        <form method="post" action="{% url 'survivor_pick_submit' current_pool.id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="entry_id" value="{{ active_entry.id }}">
+                            <input type="hidden" name="day_id" value="{{ selected_day.id }}">
+                            <input type="hidden" name="game_id" value="{{ game.id }}">
+                            <input type="hidden" name="team_id" value="{{ game.home_team_id }}">
+                            <button type="submit" class="btn btn-xs {% if row.home_picked_primary %}btn-primary{% else %}btn-outline btn-primary{% endif %}">
+                                Pick
+                            </button>
+                        </form>
+                        {% if can_use_elite_8_combo and primary_pick and primary_pick.game_id != game.id %}
+                        <form method="post" action="{% url 'survivor_pick_submit' current_pool.id %}">
+                            {% csrf_token %}
+                            <input type="hidden" name="entry_id" value="{{ active_entry.id }}">
+                            <input type="hidden" name="day_id" value="{{ selected_day.id }}">
+                            <input type="hidden" name="game_id" value="{{ game.id }}">
+                            <input type="hidden" name="team_id" value="{{ game.home_team_id }}">
+                            <input type="hidden" name="covers_next_day" value="1">
+                            <button type="submit" class="btn btn-xs {% if row.home_picked_combo %}btn-accent{% else %}btn-outline btn-accent{% endif %}">
+                                + Cover Day 2
+                            </button>
+                        </form>
+                        {% endif %}
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        {% endwith %}
+        {% endfor %}
+    </div>
+    {% endif %}
+    {% endif %}
+    {% endif %}
+    {% endif %}
+</div>
+{% endblock %}

@@ -118,6 +118,14 @@ def game_finalized(sender, instance, created, update_fields, **kwargs):
         except Exception as e:
             logger.error(f"Error queuing team records update for game {instance.id}: {e}", exc_info=True)
 
+        try:
+            from cfb.services.pools.bracket import handle_game_finalized_for_brackets
+            from cfb.services.pools.survivor import handle_game_finalized_for_survivor
+            handle_game_finalized_for_brackets(instance)
+            handle_game_finalized_for_survivor(instance)
+        except Exception as e:
+            logger.error(f"Error updating bracket/survivor pools for game {instance.id}: {e}", exc_info=True)
+
 
 @receiver(pre_save, sender=LeagueGame)
 def cache_previous_league_game_spreads(sender, instance, raw=False, **kwargs):

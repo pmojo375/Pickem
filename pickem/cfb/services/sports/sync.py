@@ -377,6 +377,16 @@ def sync_games(
     season.games_pulled = True
     season.save(update_fields=["games_pulled"])
 
+    if season.sport.slug == "cbb" and (season_type == "postseason" or tournament):
+        try:
+            from cfb.services.pools.bracket import build_or_sync_bracket_for_season
+            from cfb.services.pools.survivor import build_or_sync_survivor_days
+
+            build_or_sync_bracket_for_season(season)
+            build_or_sync_survivor_days(season)
+        except Exception as exc:
+            logger.warning("Post-sync bracket/survivor refresh failed for %s %s: %s", season.sport.slug, season.year, exc)
+
     logger.info(
         "Games sync complete for %s %s (%s): %s created, %s updated, %s skipped",
         season.sport.slug,

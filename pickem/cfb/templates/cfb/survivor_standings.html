@@ -1,0 +1,131 @@
+{% extends "cfb/base.html" %}
+
+{% block title %}Survivor Standings - {{ current_pool.display_name }} | BigPicks{% endblock %}
+
+{% block content %}
+<div class="max-w-7xl mx-auto">
+    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+        <div>
+            <h1 class="text-3xl md:text-4xl font-bold flex items-center gap-2">
+                <i class="fas fa-shield-halved text-secondary"></i>
+                <span>{{ current_pool.display_name }} Standings</span>
+            </h1>
+            <p class="text-sm text-base-content/70 mt-1">
+                {{ current_league.name }} · <strong>{{ alive_count }}</strong> of <strong>{{ total_entries }}</strong> entries still alive
+            </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            {% if user_leagues.count > 1 %}
+            <select class="select select-bordered select-primary select-sm" data-league-selector>
+                {% for lg in user_leagues %}
+                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            {% if league_pools|length > 1 %}
+            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                {% for p in league_pools %}
+                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary btn-sm">
+                <i class="fas fa-shield-halved mr-1"></i>Make Pick
+            </a>
+        </div>
+    </div>
+
+    {% if not active_season %}
+    <div class="alert alert-warning">
+        <i class="fas fa-exclamation-triangle"></i>
+        <span>No active season for {{ current_pool.sport.name }}.</span>
+    </div>
+    {% else %}
+
+    {% if payouts and payouts.pot > 0 %}
+    <div class="alert bg-base-100 shadow mb-6 flex flex-wrap justify-between items-center">
+        <div>
+            <span class="font-bold"><i class="fas fa-coins text-warning mr-1"></i>Prize Pool: ${{ payouts.pot }}</span>
+            <span class="text-sm text-base-content/70 ml-2">({{ payouts.entry_count }} entr{{ payouts.entry_count|pluralize:"y,ies" }} × ${{ rules.entry_fee }})</span>
+        </div>
+        <div class="flex flex-wrap gap-2 text-sm">
+            {% for row in payouts.rows %}
+            <span class="badge badge-outline">#{{ row.place }}: ${{ row.amount }} ({{ row.pct }}%)</span>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="card bg-base-100 shadow-xl">
+        <div class="card-body p-0">
+            <div class="overflow-x-auto">
+                <table class="table table-zebra w-full">
+                    <thead>
+                        <tr>
+                            <th>Rank</th>
+                            <th>Entry / Member</th>
+                            <th>Status</th>
+                            <th class="text-center">Survived</th>
+                            <th class="text-center">Strikes</th>
+                            {% for d in days %}
+                            <th class="text-center text-xs whitespace-nowrap">
+                                <div>{{ d.tournament_round|default:d.name }}</div>
+                                <div class="opacity-60 font-normal">{{ d.play_date|date:"M j" }}</div>
+                            </th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in standings_rows %}
+                        <tr class="{% if row.entry.user_id == request.user.id %}bg-primary/10{% endif %} {% if not row.entry.is_alive %}opacity-75{% endif %}">
+                            <td class="font-bold">#{{ row.entry.rank|default:"—" }}</td>
+                            <td>
+                                <div class="font-semibold">{{ row.entry.display_name }}</div>
+                                <div class="text-xs text-base-content/60">{{ row.entry.user.username }}</div>
+                            </td>
+                            <td>
+                                {% if row.entry.is_alive %}
+                                <span class="badge badge-success badge-sm">Alive</span>
+                                {% else %}
+                                <span class="badge badge-error badge-sm">Out</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-center font-bold">{{ row.entry.days_survived }}</td>
+                            <td class="text-center">{{ row.entry.strikes }}/{{ rules.strikes_allowed }}</td>
+                            {% for cell in row.cells %}
+                            <td class="text-center text-xs whitespace-nowrap">
+                                {% if cell.status == 'covered' %}
+                                <span class="badge badge-accent badge-xs">Covered (Day 1)</span>
+                                {% elif cell.picks %}
+                                <div class="flex flex-col gap-1 items-center">
+                                    {% for item in cell.picks %}
+                                        {% if item.visible %}
+                                        <span class="badge badge-xs {% if item.pick.is_correct == True %}badge-success{% elif item.pick.is_correct == False %}badge-error{% else %}badge-outline{% endif %}">
+                                            {% if item.pick.picked_seed %}#{{ item.pick.picked_seed }} {% endif %}{{ item.pick.picked_team.abbreviation|default:item.pick.picked_team.name }}
+                                            {% if item.pick.covers_next_day %} (+D2){% endif %}
+                                        </span>
+                                        {% else %}
+                                        <span class="badge badge-ghost badge-xs"><i class="fas fa-lock"></i></span>
+                                        {% endif %}
+                                    {% endfor %}
+                                </div>
+                                {% else %}
+                                <span class="opacity-30">—</span>
+                                {% endif %}
+                            </td>
+                            {% endfor %}
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="15" class="text-center py-8 text-base-content/60">No survivor entries yet.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

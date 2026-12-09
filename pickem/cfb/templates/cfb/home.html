@@ -56,7 +56,7 @@
                 {% if current_league %}
                 <div class="flex flex-wrap items-center gap-2">
                     {% if user_leagues.count > 1 %}
-                    <select class="select select-bordered select-primary w-full md:w-auto" onchange="window.location.href='/?league_id=' + this.value">
+                    <select class="select select-bordered select-primary w-full md:w-auto" data-league-selector onchange="window.location.href='/?league_id=' + this.value">
                         {% for league in user_leagues %}
                         <option value="{{ league.id }}" {% if league.id == current_league.id %}selected{% endif %}>
                             {{ league.name }}
@@ -67,7 +67,7 @@
                     <div class="badge badge-primary badge-lg">{{ current_league.name }}</div>
                     {% endif %}
                     {% if league_pools|length > 1 %}
-                    <select class="select select-bordered select-secondary w-full md:w-auto" aria-label="Select pool" onchange="window.location.href='/?league_id={{ current_league.id }}&pool_id=' + this.value">
+                    <select class="select select-bordered select-secondary w-full md:w-auto" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool" onchange="window.location.href='/?league_id={{ current_league.id }}&pool_id=' + this.value">
                         {% for p in league_pools %}
                         <option value="{{ p.id }}" {% if current_pool and p.id == current_pool.id %}selected{% endif %}>
                             {{ p.display_name }}
@@ -77,7 +77,7 @@
                     {% elif current_pool %}
                     <div class="badge badge-outline badge-lg gap-1">
                         <i class="fas {{ current_pool.sport.icon }}"></i>
-                        {{ current_pool.sport.short_name }}
+                        {{ current_pool.display_name }}
                     </div>
                     {% endif %}
                 </div>
@@ -121,6 +121,134 @@
     {% endif %}
 
     {% if current_league %}
+        {% if current_pool and current_pool.pool_type == 'bracket' %}
+        <!-- Bracket Challenge Dashboard Card -->
+        <div class="card bg-base-100 shadow-xl mb-8">
+            <div class="card-body">
+                <div class="flex flex-col lg:flex-row lg:items-center gap-6">
+                    <div class="flex-1">
+                        <div class="badge badge-primary mb-3"><i class="fas fa-sitemap mr-1"></i>Bracket Challenge</div>
+                        {% if not bracket_summary or not bracket_summary.has_season %}
+                            <h2 class="card-title text-2xl">Waiting for the {{ current_pool.sport.short_name }} season</h2>
+                            <p class="text-base-content/70">Once the tournament season is active, you can fill out your 64-team bracket here.</p>
+                        {% elif bracket_summary.is_locked %}
+                            <h2 class="card-title text-2xl">Brackets are locked — Madness is underway</h2>
+                            <p class="text-base-content/70">
+                                {% if bracket_summary.best_entry %}
+                                    Your top bracket has <span class="font-semibold text-base-content">{{ bracket_summary.best_entry.points }} pts</span>
+                                    ({{ bracket_summary.best_entry.max_possible_points }} max possible){% if bracket_summary.best_entry.rank %} · Rank #{{ bracket_summary.best_entry.rank }}{% endif %}.
+                                {% else %}
+                                    Track live games and standings across the league.
+                                {% endif %}
+                            </p>
+                        {% else %}
+                            <h2 class="card-title text-2xl">Fill out your March Madness bracket</h2>
+                            <p class="text-base-content/70">
+                                {{ bracket_summary.picks_count }} of 63 games picked.
+                                {% if bracket_summary.lock_time %}Locks {{ bracket_summary.lock_time|date:"M j, g:i A T" }}.{% endif %}
+                            </p>
+                        {% endif %}
+                    </div>
+                    <div class="flex flex-wrap gap-3">
+                        <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary">
+                            <i class="fas fa-sitemap mr-2"></i>
+                            {% if bracket_summary.is_locked %}View Bracket{% else %}Edit Bracket{% endif %}
+                        </a>
+                        <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline">
+                            <i class="fas fa-trophy mr-2"></i>Standings
+                        </a>
+                        <a href="/live/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline">
+                            <i class="fas fa-play-circle mr-2"></i>Live
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+            <div class="stat bg-base-100 rounded-box shadow-xl">
+                <div class="stat-figure text-primary"><i class="fas fa-sitemap text-3xl"></i></div>
+                <div class="stat-title">Bracket Picks</div>
+                <div class="stat-value text-primary">{{ bracket_summary.picks_count|default:0 }}<span class="text-2xl text-base-content/40 font-normal">/63</span></div>
+                <div class="stat-desc">{{ bracket_summary.user_entries|length }} entr{{ bracket_summary.user_entries|length|pluralize:"y,ies" }}</div>
+            </div>
+            <div class="stat bg-base-100 rounded-box shadow-xl">
+                <div class="stat-figure text-secondary"><i class="fas fa-star text-3xl"></i></div>
+                <div class="stat-title">Points / Max Possible</div>
+                <div class="stat-value text-secondary">{% if bracket_summary.best_entry %}{{ bracket_summary.best_entry.points }}<span class="text-xl text-base-content/40 font-normal"> / {{ bracket_summary.best_entry.max_possible_points }}</span>{% else %}0{% endif %}</div>
+                <div class="stat-desc">{% if bracket_summary.rules and bracket_summary.rules.against_the_spread_enabled %}Against the spread{% else %}Straight up{% endif %}</div>
+            </div>
+            <div class="stat bg-base-100 rounded-box shadow-xl">
+                <div class="stat-figure text-accent"><i class="fas fa-trophy text-3xl"></i></div>
+                <div class="stat-title">Ranking</div>
+                <div class="stat-value text-accent">{% if bracket_summary.best_entry and bracket_summary.best_entry.rank %}#{{ bracket_summary.best_entry.rank }}{% else %}—{% endif %}</div>
+                <div class="stat-desc">of {{ bracket_summary.total_entries|default:0 }} brackets</div>
+            </div>
+        </div>
+
+        {% elif current_pool and current_pool.pool_type == 'survivor' %}
+        <!-- March Madness Survivor Dashboard Card -->
+        <div class="card bg-base-100 shadow-xl mb-8">
+            <div class="card-body">
+                <div class="flex flex-col lg:flex-row lg:items-center gap-6">
+                    <div class="flex-1">
+                        <div class="badge badge-secondary mb-3"><i class="fas fa-shield-halved mr-1"></i>March Madness Survivor</div>
+                        {% if not survivor_summary or not survivor_summary.has_season %}
+                            <h2 class="card-title text-2xl">Waiting for the {{ current_pool.sport.short_name }} season</h2>
+                            <p class="text-base-content/70">Tournament days will appear once NCAA Tournament games are loaded.</p>
+                        {% elif survivor_summary.primary_entry and not survivor_summary.primary_entry.is_alive %}
+                            <h2 class="card-title text-2xl text-error">Eliminated</h2>
+                            <p class="text-base-content/70">
+                                You survived {{ survivor_summary.primary_entry.days_survived }} day{{ survivor_summary.primary_entry.days_survived|pluralize }}. Follow the remaining {{ survivor_summary.alive_total }} survivor{{ survivor_summary.alive_total|pluralize }} in standings.
+                            </p>
+                        {% elif survivor_summary.picked_today %}
+                            <h2 class="card-title text-2xl">Your pick is in for {{ survivor_summary.current_day.name }}</h2>
+                            <p class="text-base-content/70">Survive and advance — {{ survivor_summary.alive_total }} of {{ survivor_summary.total_entries }} entries still alive.</p>
+                        {% else %}
+                            <h2 class="card-title text-2xl">Make your Survivor pick{% if survivor_summary.current_day %} for {{ survivor_summary.current_day.name }}{% endif %}</h2>
+                            <p class="text-base-content/70">Pick one winning team per tournament day without repeating teams{% if survivor_summary.rules and survivor_summary.rules.allow_elite_8_same_day_combo %} (2-team Elite 8 same-day combo available){% endif %}.</p>
+                        {% endif %}
+                    </div>
+                    <div class="flex flex-wrap gap-3">
+                        <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary">
+                            <i class="fas fa-shield-halved mr-2"></i>Survivor Picks
+                        </a>
+                        <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline">
+                            <i class="fas fa-trophy mr-2"></i>Standings
+                        </a>
+                        <a href="/live/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline">
+                            <i class="fas fa-play-circle mr-2"></i>Live
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+            <div class="stat bg-base-100 rounded-box shadow-xl">
+                <div class="stat-figure text-primary"><i class="fas fa-heart-pulse text-3xl"></i></div>
+                <div class="stat-title">Status</div>
+                <div class="stat-value {% if survivor_summary.primary_entry and not survivor_summary.primary_entry.is_alive %}text-error{% else %}text-success{% endif %}">
+                    {% if survivor_summary.primary_entry and not survivor_summary.primary_entry.is_alive %}Out{% else %}Alive{% endif %}
+                </div>
+                <div class="stat-desc">{% if survivor_summary.primary_entry %}{{ survivor_summary.primary_entry.strikes }}/{{ survivor_summary.rules.strikes_allowed }} strike{{ survivor_summary.rules.strikes_allowed|pluralize }}{% else %}Ready{% endif %}</div>
+            </div>
+            <div class="stat bg-base-100 rounded-box shadow-xl">
+                <div class="stat-figure text-secondary"><i class="fas fa-calendar-check text-3xl"></i></div>
+                <div class="stat-title">Days Survived</div>
+                <div class="stat-value text-secondary">{% if survivor_summary.primary_entry %}{{ survivor_summary.primary_entry.days_survived }}{% else %}0{% endif %}</div>
+                <div class="stat-desc">{{ survivor_summary.used_count|default:0 }} team{{ survivor_summary.used_count|pluralize }} used</div>
+            </div>
+            <div class="stat bg-base-100 rounded-box shadow-xl">
+                <div class="stat-figure text-accent"><i class="fas fa-users text-3xl"></i></div>
+                <div class="stat-title">Entries Alive</div>
+                <div class="stat-value text-accent">{{ survivor_summary.alive_total|default:0 }}<span class="text-2xl text-base-content/40 font-normal">/{{ survivor_summary.total_entries|default:0 }}</span></div>
+                <div class="stat-desc">Across {{ current_league.name }}</div>
+            </div>
+        </div>
+
+        {% else %}
+        <!-- Pick'em Dashboard Card -->
         <div class="card bg-base-100 shadow-xl mb-8">
             <div class="card-body">
                 <div class="flex flex-col lg:flex-row lg:items-center gap-6">
@@ -173,20 +301,20 @@
                     </div>
                     <div class="flex flex-wrap gap-3">
                         {% if week_games_final %}
-                        <a href="/standings/" class="btn btn-primary">
+                        <a href="/standings/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="btn btn-primary">
                             <i class="fas fa-trophy mr-2"></i>
                             Standings
                         </a>
-                        <a href="/picks/" class="btn btn-outline">
+                        <a href="/picks/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="btn btn-outline">
                             <i class="fas fa-hand-pointer mr-2"></i>
                             View Picks
                         </a>
                         {% else %}
-                        <a href="/picks/" class="btn btn-primary">
+                        <a href="/picks/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="btn btn-primary">
                             <i class="fas fa-hand-pointer mr-2"></i>
                             {% if open_picks_count > 0 %}Finish Picks{% else %}View Picks{% endif %}
                         </a>
-                        <a href="/live/" class="btn btn-outline">
+                        <a href="/live/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="btn btn-outline">
                             <i class="fas fa-play-circle mr-2"></i>
                             Live
                         </a>
@@ -213,7 +341,7 @@
                 </div>
                 <div class="stat-title">Picks Made</div>
                 <div class="stat-value text-primary">{{ week_picks_count|default:0 }}{% if week_games_count %}<span class="text-2xl text-base-content/40 font-normal">/{{ week_games_count }}</span>{% endif %}</div>
-                <div class="stat-desc">This week</div>
+                <div class="stat-desc">This {{ current_week.description|default:"period" }}</div>
             </div>
 
             <div class="stat bg-base-100 rounded-box shadow-xl">
@@ -234,30 +362,31 @@
                 <div class="stat-desc">of {{ total_players|default:0 }} players</div>
             </div>
         </div>
+        {% endif %}
 
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <a href="/picks/" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
+            <a href="/picks/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
                 <div class="card-body items-center text-center py-8">
-                    <i class="fas fa-hand-pointer text-3xl text-primary mb-2"></i>
-                    <h2 class="font-bold">Picks</h2>
-                    <p class="text-sm text-base-content/60">Winners and key picks</p>
+                    <i class="fas {% if current_pool and current_pool.pool_type == 'bracket' %}fa-sitemap{% elif current_pool and current_pool.pool_type == 'survivor' %}fa-shield-halved{% else %}fa-hand-pointer{% endif %} text-3xl text-primary mb-2"></i>
+                    <h2 class="font-bold">{% if current_pool and current_pool.pool_type == 'bracket' %}Bracket{% elif current_pool and current_pool.pool_type == 'survivor' %}Survivor{% else %}Picks{% endif %}</h2>
+                    <p class="text-sm text-base-content/60">{% if current_pool and current_pool.pool_type == 'bracket' %}Build your bracket{% elif current_pool and current_pool.pool_type == 'survivor' %}Daily survival picks{% else %}Winners and key picks{% endif %}</p>
                 </div>
             </a>
-            <a href="/live/" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
+            <a href="/live/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
                 <div class="card-body items-center text-center py-8">
                     <i class="fas fa-play-circle text-3xl text-secondary mb-2"></i>
                     <h2 class="font-bold">Live</h2>
                     <p class="text-sm text-base-content/60">Scores as they happen</p>
                 </div>
             </a>
-            <a href="/standings/" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
+            <a href="/standings/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
                 <div class="card-body items-center text-center py-8">
                     <i class="fas fa-trophy text-3xl text-accent mb-2"></i>
                     <h2 class="font-bold">Standings</h2>
                     <p class="text-sm text-base-content/60">See who is running it</p>
                 </div>
             </a>
-            <a href="/roster/" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
+            <a href="/roster/?league_id={{ current_league.id }}" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow">
                 <div class="card-body items-center text-center py-8">
                     <i class="fas fa-users text-3xl text-primary mb-2"></i>
                     <h2 class="font-bold">Roster</h2>
