@@ -2,6 +2,7 @@ import json
 import logging
 from datetime import timedelta
 from time import monotonic
+from typing import Optional, Union
 
 import requests
 from django.conf import settings
@@ -11,29 +12,47 @@ from django.utils import timezone
 from py_vapid import VapidException
 from pywebpush import WebPushException, webpush
 
-from ..models import LeagueGame, LeagueMembership, PushSubscription, WeeklyPickPush
-from .schedule import get_display_week, get_week_datetime_range
+from ..models import League, LeagueGame, LeagueMembership, Period, Pool, PushSubscription, WeeklyPickPush
+from .schedule import get_display_period, get_period_datetime_range
 
 logger = logging.getLogger(__name__)
 
 
-def slate_games(league, week):
-    # The Picks and Settings pages group games by kickoff, including reschedules.
+def _resolve_pool_and_league(league_or_pool: Union[League, Pool], *, pool: Optional[Pool] = None, sport=None):
+    if isinstance(league_or_pool, Pool):
+        return league_or_pool, league_or_pool.league
+    if pool is not None:
+        return pool, pool.league
+    return league_or_pool.get_default_pool(sport=sport, create=True), league_or_pool
+
+
+def slate_games(league_or_pool: Union[League, Pool], period: Period, *, pool: Optional[Pool] = None):
+    # The Picks and Settings pages group games by start time, including reschedules.
+    sport = period.season.sport if period and period.season_id else None
+    resolved_pool, league = _resolve_pool_and_league(league_or_pool, pool=pool, sport=sport)
+    filters = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
     return LeagueGame.objects.filter(
-        league=league, game__season_id=week.season_id,
-        game__kickoff__range=get_week_datetime_range(week),
+        **filters,
+        game__season_id=period.season_id,
+        game__kickoff__range=get_period_datetime_range(period),
     )
 
 
-def queue_weekly_pushes(league, week):
+def queue_weekly_pushes(league_or_pool: Union[League, Pool], period: Period, *, pool: Optional[Pool] = None):
+    sport = period.season.sport if period and period.season_id else None
+    resolved_pool, league = _resolve_pool_and_league(league_or_pool, pool=pool, sport=sport)
     devices = PushSubscription.objects.select_for_update(of=("self",)).filter(
-        user__is_active=True, user__league_memberships__league=league,
+        user__is_active=True,
+        user__league_memberships__league=league,
         user__league_memberships__is_active=True,
     ).values_list("pk", flat=True)
-    WeeklyPickPush.objects.bulk_create([
-        WeeklyPickPush(subscription_id=device_id, league=league, week=week)
-        for device_id in devices
-    ], ignore_conflicts=True)
+    WeeklyPickPush.objects.bulk_create(
+        [
+            WeeklyPickPush(subscription_id=device_id, league=league, pool=resolved_pool, period=period)
+            for device_id in devices
+        ],
+        ignore_conflicts=True,
+    )
 
 
 def deliver_pending_pushes():
@@ -46,31 +65,35 @@ def deliver_pending_pushes():
     )
     if not due_ids:
         return
-    week = get_display_week()
     deadline = monotonic() + 20
+    display_periods_by_sport: dict[int, Optional[Period]] = {}
     with requests.Session() as session:
         session.max_redirects = 0
         for push_id in due_ids:
             if monotonic() >= deadline:
                 break
-            # A short lease also releases a notification if a worker dies mid-send.
             now = timezone.now()
             claimed = WeeklyPickPush.objects.filter(pk=push_id, next_attempt_at__lte=now).update(
-                next_attempt_at=now + timedelta(minutes=5), attempts=F("attempts") + 1,
+                next_attempt_at=now + timedelta(minutes=5),
+                attempts=F("attempts") + 1,
             )
             if claimed:
-                deliver_one(push_id, week, session)
+                deliver_one(push_id, None, session, display_periods_by_sport=display_periods_by_sport)
 
 
-def deliver_one(push_id, week, session):
-    push = WeeklyPickPush.objects.select_related("league", "subscription").filter(pk=push_id).first()
+def deliver_one(push_id, period, session, *, display_periods_by_sport=None):
+    push = (
+        WeeklyPickPush.objects.select_related("league", "pool__sport", "period__season", "subscription")
+        .filter(pk=push_id)
+        .first()
+    )
     if push is None:
         return  # The device unsubscribed.
     device = push.subscription
     active_membership = LeagueMembership.objects.filter(
         league_id=push.league_id, user_id=device.user_id, is_active=True, user__is_active=True
     )
-    if not push.league.is_active or not active_membership.exists():
+    if not push.league.is_active or not push.pool.is_active or not active_membership.exists():
         push.delete()
         return
     if push.event != "published":
@@ -84,21 +107,35 @@ def deliver_one(push_id, week, session):
             payload = {**payload, "version": push.pk}
         send_payload(push, payload, push.expires_at, session)
         return
-    if not week or week.pk != push.week_id:
+
+    if period is None:
+        sport = push.pool.sport
+        if display_periods_by_sport is not None and sport.pk in display_periods_by_sport:
+            period = display_periods_by_sport[sport.pk]
+        else:
+            period = get_display_period(sport=sport)
+            if display_periods_by_sport is not None:
+                display_periods_by_sport[sport.pk] = period
+
+    if not period or period.pk != push.period_id:
         push.delete()
         return
-    last_kickoff = slate_games(push.league, week).filter(
-        is_active=True, game__is_final=False, game__kickoff__gt=timezone.now()
-    ).order_by("-game__kickoff").values_list("game__kickoff", flat=True).first()
+    last_kickoff = (
+        slate_games(push.pool, period)
+        .filter(is_active=True, game__is_final=False, game__kickoff__gt=timezone.now())
+        .order_by("-game__kickoff")
+        .values_list("game__kickoff", flat=True)
+        .first()
+    )
     if not last_kickoff:
         push.delete()
         return
 
     payload = {
-        "title": f"Week {week.number} picks are ready",
+        "title": f"{period.display_name} picks are ready",
         "body": f"{push.league.name} posted its games. Tap to make your picks.",
-        "url": f"{reverse('picks')}?league_id={push.league_id}",
-        "tag": f"picks-{push.league_id}-{week.pk}",
+        "url": f"{reverse('picks')}?league_id={push.league_id}&pool_id={push.pool_id}",
+        "tag": f"picks-{push.pool_id}-{period.pk}",
     }
     send_payload(push, payload, last_kickoff, session)
 
@@ -109,17 +146,19 @@ def send_payload(push, payload, expires, session):
     try:
         webpush(
             subscription_info={"endpoint": device.endpoint, "keys": {"p256dh": device.p256dh, "auth": device.auth}},
-            data=json.dumps(payload), vapid_private_key=settings.WEB_PUSH_PRIVATE_KEY,
-            vapid_claims={"sub": settings.WEB_PUSH_SUBJECT}, requests_session=session,
-            ttl=max(0, min(86400, int((expires - timezone.now()).total_seconds()))), timeout=5,
+            data=json.dumps(payload),
+            vapid_private_key=settings.WEB_PUSH_PRIVATE_KEY,
+            vapid_claims={"sub": settings.WEB_PUSH_SUBJECT},
+            requests_session=session,
+            ttl=max(0, min(86400, int((expires - timezone.now()).total_seconds()))),
+            timeout=5,
         )
     except (WebPushException, requests.RequestException) as exc:
         response = getattr(exc, "response", None)
         status = response.status_code if response is not None else None
         if status in (404, 410):
-            device.delete()  # Cascades to any other pending notifications for this installation.
+            device.delete()
             return
-        # Endpoints and encryption keys are private, including in provider error messages.
         logger.warning("Weekly push %s failed (HTTP %s, attempt %s)", push_id, status, push.attempts)
         if push.attempts < 5 and (status is None or status in (408, 429) or status >= 500):
             WeeklyPickPush.objects.filter(pk=push_id).update(
@@ -127,8 +166,6 @@ def send_payload(push, payload, expires, session):
             )
             return
     except (VapidException, OSError, ValueError):
-        # A missing or unreadable signing key is shared by all installations.
-        # Keep this delivery pending so repairing worker config can recover it.
         logger.error("Unable to sign weekly push %s. Check Web Push credentials.", push_id)
         return
     if push.event == "published":

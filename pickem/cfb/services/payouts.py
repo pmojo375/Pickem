@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from django.utils import timezone
 
-from cfb.models import Game, League, LeagueRules, Week
+from cfb.models import Game, League, LeagueRules, Period, Pool
 
 WEEKS_IN_SEASON = 12
 MONEY = Decimal("0.01")
@@ -54,44 +54,60 @@ def _place_rows(structure, pool: Decimal) -> List[Dict[str, Any]]:
     ]
 
 
-def league_week_slate(league: League, week: Week):
-    """Active games selected for a league in a given week."""
+def league_week_slate(league_or_pool, period: Period, *, pool: Optional[Pool] = None):
+    """Active games selected for a pool/league in a given period."""
+    resolved_pool = pool
+    if isinstance(league_or_pool, Pool):
+        resolved_pool = league_or_pool
+    elif resolved_pool is None and isinstance(league_or_pool, League):
+        resolved_pool = league_or_pool.get_default_pool(
+            sport=period.season.sport if period and period.season_id else None,
+            create=False,
+        )
+
+    if resolved_pool is not None:
+        return Game.objects.filter(
+            period=period,
+            league_selections__pool=resolved_pool,
+            league_selections__is_active=True,
+        )
     return Game.objects.filter(
-        week=week,
-        league_selections__league=league,
+        period=period,
+        league_selections__league=league_or_pool,
         league_selections__is_active=True,
     )
 
 
-def is_week_slate_final(league: Optional[League], week: Optional[Week]) -> bool:
+def is_week_slate_final(league_or_pool, week: Optional[Period], *, pool: Optional[Pool] = None) -> bool:
     """
-    True when the league has selected games for the week and all of them are final.
-    Weeks with no selected games are not considered complete.
+    True when the pool/league has selected games for the period and all of them are final.
+    Periods with no selected games are not considered complete.
     """
-    if not league or not week:
+    if not league_or_pool or not week:
         return False
 
-    slate = league_week_slate(league, week)
+    slate = league_week_slate(league_or_pool, week, pool=pool)
     if not slate.exists():
         return False
 
     return not slate.exclude(is_final=True).exists()
 
 
-def is_league_season_final(league: Optional[League], league_rules: Optional[LeagueRules]) -> bool:
+def is_league_season_final(league_or_pool, league_rules: Optional[LeagueRules], *, pool: Optional[Pool] = None) -> bool:
     """
-    True when the manager-set season end week has an active slate and either
-    all those games are final or the week's end date has passed.
+    True when the manager-set season end period has an active slate and either
+    all those games are final or the period's end time has passed.
     """
-    if not league or not league_rules or not league_rules.season_end_week_id:
+    if not league_or_pool or not league_rules or not league_rules.season_end_period_id:
         return False
 
-    week = league_rules.season_end_week
-    slate = league_week_slate(league, week)
+    period = league_rules.season_end_period
+    resolved_pool = pool or (league_rules.pool if league_rules.pool_id else None)
+    slate = league_week_slate(league_or_pool, period, pool=resolved_pool)
     if not slate.exists():
         return False
 
-    if timezone.localdate() > week.end_date:
+    if timezone.now() > period.end_at:
         return True
 
     return not slate.exclude(is_final=True).exists()

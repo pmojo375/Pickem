@@ -21,10 +21,11 @@ from ..models import (
     LeagueGame,
     LeagueMembership,
     LeagueRules,
+    MemberPeriod,
     MemberSeason,
-    MemberWeek,
+    Period,
     Pick,
-    Week,
+    Pool,
 )
 from .scoring import (
     _tiebreak_cascade,
@@ -381,7 +382,15 @@ def _build_week_stats_for_user(
     return stat
 
 
-def _member_week_to_stat(mw: MemberWeek) -> WeekStat:
+def _resolve_pool_and_league(league_or_pool, *, pool: Optional[Pool] = None, sport=None):
+    if isinstance(league_or_pool, Pool):
+        return league_or_pool, league_or_pool.league
+    if pool is not None:
+        return pool, pool.league
+    return league_or_pool.get_default_pool(sport=sport, create=False), league_or_pool
+
+
+def _member_week_to_stat(mw: MemberPeriod) -> WeekStat:
     return WeekStat(
         user_id=mw.user_id,
         picks_made=mw.picks_made,
@@ -397,10 +406,11 @@ def _member_week_to_stat(mw: MemberWeek) -> WeekStat:
     )
 
 
-def _actual_week_ranks(league: League, week: Week) -> Dict[int, int]:
-    rows = MemberWeek.objects.filter(
-        league=league,
-        week=week,
+def _actual_week_ranks(league: League, period: Period, *, pool: Optional[Pool] = None) -> Dict[int, int]:
+    filters = {"pool": pool} if pool is not None else {"league": league}
+    rows = MemberPeriod.objects.filter(
+        **filters,
+        period=period,
         user_id__in=LeagueMembership.objects.filter(
             league=league, is_active=True
         ).values_list("user_id", flat=True),
@@ -414,9 +424,11 @@ def _actual_season_ranks(
     league_rules: LeagueRules,
     *,
     use_drops: bool,
+    pool: Optional[Pool] = None,
 ) -> Dict[int, int]:
+    filters = {"pool": pool} if pool is not None else {"league": league}
     rows = MemberSeason.objects.filter(
-        league=league,
+        **filters,
         season=season,
         user_id__in=LeagueMembership.objects.filter(
             league=league, is_active=True
@@ -432,16 +444,24 @@ def _actual_season_ranks(
 
 
 def get_simulatable_games(
-    league: League,
-    week: Week,
+    league_or_pool,
+    week: Period,
     league_rules: LeagueRules,
+    *,
+    pool: Optional[Pool] = None,
 ) -> List[dict]:
     """Public list of started, non-final active slate games for the UI."""
+    resolved_pool, league = _resolve_pool_and_league(
+        league_or_pool,
+        pool=pool or (league_rules.pool if league_rules and league_rules.pool_id else None),
+        sport=week.season.sport if week and week.season_id else None,
+    )
+    filters = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
     league_games = list(
         LeagueGame.objects.filter(
-            league=league,
+            **filters,
             is_active=True,
-            game__week=week,
+            game__period=week,
         ).select_related("game__home_team", "game__away_team")
     )
     _, started, _ = _classify_league_games(league_games)
@@ -463,18 +483,24 @@ def get_simulatable_games(
 
 
 def simulate_standings(
-    league: League,
-    week: Week,
+    league_or_pool,
+    week: Period,
     league_rules: LeagueRules,
     outcomes: Dict[int, str],
     *,
     use_season_drops: bool = True,
+    pool: Optional[Pool] = None,
 ) -> WhatIfResult:
     """
-    Compute hypothetical week and season standings for the given outcomes.
+    Compute hypothetical period and season standings for the given outcomes.
 
     outcomes: mapping of game_id -> 'home' | 'away' | 'push'
     """
+    resolved_pool, league = _resolve_pool_and_league(
+        league_or_pool,
+        pool=pool or (league_rules.pool if league_rules and league_rules.pool_id else None),
+        sport=week.season.sport if week and week.season_id else None,
+    )
     result = WhatIfResult(
         against_the_spread=league_rules.against_the_spread_enabled,
         allows_push=bool(
@@ -482,11 +508,12 @@ def simulate_standings(
         ),
     )
 
+    pool_filter = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
     league_games = list(
         LeagueGame.objects.filter(
-            league=league,
+            **pool_filter,
             is_active=True,
-            game__week=week,
+            game__period=week,
         ).select_related("game__home_team", "game__away_team")
     )
     final_lgs, started_lgs, unstarted_lgs = _classify_league_games(league_games)
@@ -511,7 +538,7 @@ def simulate_standings(
         if game_id in final_ids:
             raise WhatIfError(f"Game {game_id} is already final")
         if game_id not in started_ids:
-            raise WhatIfError(f"Game {game_id} is not on this week's active slate")
+            raise WhatIfError(f"Game {game_id} is not on this period's active slate")
         normalized[game_id] = outcome
 
     result.games = [
@@ -556,13 +583,13 @@ def simulate_standings(
     member_ids = [m.id for m in members]
     users_by_id = {m.id: m for m in members}
 
-    # All active-slate picks for this week
+    # All active-slate picks for this period
     week_picks = list(
         filter_active_league_picks(
-            Pick.objects.filter(league=league, game__week=week).select_related(
+            Pick.objects.filter(**pool_filter, game__period=week).select_related(
                 "game", "picked_team"
             ),
-            league,
+            resolved_pool or league,
         )
     )
     picks_by_user: Dict[int, List[Pick]] = {uid: [] for uid in member_ids}
@@ -583,7 +610,7 @@ def simulate_standings(
         )
 
     _rank_week_stats(hypo_weeks, league_rules)
-    actual_week_ranks = _actual_week_ranks(league, week)
+    actual_week_ranks = _actual_week_ranks(league, week, pool=resolved_pool)
 
     for stat in hypo_weeks:
         user = users_by_id[stat.user_id]
@@ -613,26 +640,26 @@ def simulate_standings(
         )
     result.week_standings.sort(key=lambda r: r["hypo_rank"] or 999)
 
-    # Season: prior weeks' stored MemberWeek + this hypo week
+    # Season: prior periods' stored MemberPeriod + this hypo period
     season = week.season
     weeks_with_finals = set(
         LeagueGame.objects.filter(
-            league=league,
+            **pool_filter,
             game__season=season,
             game__is_final=True,
             is_active=True,
-        ).values_list("game__week_id", flat=True)
+        ).values_list("game__period_id", flat=True)
     )
-    # Current week counts toward season if it has finals or any simulation.
+    # Current period counts toward season if it has finals or any simulation.
     if final_lgs or simulated_by_game_id:
         weeks_with_finals.add(week.id)
 
-    prior_member_weeks = MemberWeek.objects.filter(
-        league=league,
-        week__season=season,
+    prior_member_weeks = MemberPeriod.objects.filter(
+        **pool_filter,
+        period__season=season,
         user_id__in=member_ids,
-        week_id__in=weeks_with_finals,
-    ).exclude(week_id=week.id)
+        period_id__in=weeks_with_finals,
+    ).exclude(period_id=week.id)
 
     prior_by_user: Dict[int, List[WeekStat]] = {uid: [] for uid in member_ids}
     for mw in prior_member_weeks:
@@ -667,7 +694,7 @@ def simulate_standings(
 
     _rank_season_stats(season_stats, league_rules)
     actual_season_ranks = _actual_season_ranks(
-        league, season, league_rules, use_drops=use_season_drops
+        league, season, league_rules, use_drops=use_season_drops, pool=resolved_pool
     )
 
     for stat in season_stats:

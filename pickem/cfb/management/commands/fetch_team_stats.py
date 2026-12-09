@@ -5,88 +5,64 @@ This is a test command to verify the API response before implementing full integ
 from django.core.management.base import BaseCommand, CommandError
 
 from cfb.models import Season
-from cfb.services.cfbd_api import get_cfbd_client
-from cfb.services.schedule import get_current_week
+from cfb.services.schedule import get_current_period
+from cfb.services.sports import get_sport_provider
 
 
 class Command(BaseCommand):
-    help = 'Fetch team season statistics from CFBD API for the current week'
+    help = 'Fetch team season statistics from the sport data provider'
 
     def add_arguments(self, parser):
         parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
+        )
+        parser.add_argument(
             '--week',
             type=int,
-            help='Specific week number (optional, default: current week)',
+            help='Specific period/week number (optional, default: current period)',
         )
         parser.add_argument(
             '--season',
             type=int,
-            help='Season year (optional, default: active season)',
+            help='Season year (optional, default: active season for sport)',
         )
 
     def handle(self, *args, **options):
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
         week = options.get('week')
         season_year = options.get('season')
-        
-        # Get current week if not specified
+
+        season = (
+            Season.objects.filter(sport__slug=sport_slug, year=season_year).select_related('sport').first()
+            if season_year
+            else Season.get_active(sport=sport_slug)
+        )
+        if not season:
+            raise CommandError(f'No season found for sport {sport_slug}. Please specify --season.')
+
         if week is None:
-            current_week = get_current_week()
-            if not current_week:
-                raise CommandError('No current week found. Please specify --week and --season.')
-            
-            week = current_week.number
-            if season_year is None:
-                season_year = current_week.season.year
-            
-            self.stdout.write(
-                self.style.WARNING(
-                    f'Using current week as end week: Week {week} of {season_year}'
+            current_period = get_current_period(season=season)
+            if current_period:
+                week = current_period.number
+                self.stdout.write(
+                    self.style.WARNING(
+                        f'Using current period as end period: {current_period.display_name} of {season.year}'
+                    )
                 )
-            )
-        else:
-            if season_year is None:
-                # Try to get active season
-                try:
-                    season = Season.objects.filter(is_active=True).first()
-                    if not season:
-                        raise CommandError('No active season found. Please specify --season.')
-                    season_year = season.year
-                except Season.DoesNotExist:
-                    raise CommandError('No active season found. Please specify --season.')
-        
-        # end_week will be week - 1 (last completed week)
-        last_completed_week = max(0, week - 1)
-        
-        self.stdout.write(
-            self.style.WARNING(
-                f'Fetching cumulative team stats from CFBD for {season_year} (weeks 0-{last_completed_week}, current week: {week})...'
-            )
-        )
-        
-        # Fetch stats from CFBD (cumulative from week 0 through end_week)
-        cfbd_client = get_cfbd_client()
-        stats_data = cfbd_client.fetch_season_stats(
-            year=season_year,
-            end_week=week
-        )
-        
+
+        provider = get_sport_provider(season.sport)
+        stats_data = provider.fetch_team_stats(season.year, end_period=week)
         if not stats_data:
-            raise CommandError('Failed to fetch team stats data from CFBD API')
-        
+            raise CommandError(f'No team stats returned for {season.sport.name} {season.year}')
+
         self.stdout.write(
             self.style.SUCCESS(
-                f'Successfully fetched {len(stats_data)} team stat records from CFBD'
+                f'Successfully fetched {len(stats_data)} team stat records for {season.sport.name} {season.year}'
             )
         )
-        
-        # Show a sample of the data structure
-        if stats_data:
-            self.stdout.write('\nSample data structure (first team):')
-            self.stdout.write(self.style.SUCCESS(str(stats_data[0])))
-        
-        self.stdout.write(
-            self.style.SUCCESS(
-                f'\nJSON response saved to: pickem/cfbd_data/stats_season_*.json'
-            )
-        )
+        self.stdout.write('\nSample record:')
+        self.stdout.write(self.style.SUCCESS(str(stats_data[0])))
 

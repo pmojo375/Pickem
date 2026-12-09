@@ -215,9 +215,10 @@ class PickKeyPickLimitTests(TestCase):
 
         response = self.client.post(reverse("picks"), post_data)
 
+        pool = self.league.get_default_pool()
         self.assertRedirects(
             response,
-            f"/picks/?league_id={self.league.id}",
+            f"/picks/?league_id={self.league.id}&pool_id={pool.id}",
             fetch_redirect_response=False,
         )
         self.assertFalse(Pick.objects.filter(league=self.league, user=self.user).exists())
@@ -252,9 +253,10 @@ class PickKeyPickLimitTests(TestCase):
             },
         )
 
+        pool = self.league.get_default_pool()
         self.assertRedirects(
             response,
-            f"/picks/?league_id={self.league.id}",
+            f"/picks/?league_id={self.league.id}&pool_id={pool.id}",
             fetch_redirect_response=False,
         )
         self.assertFalse(
@@ -1414,7 +1416,7 @@ class InactiveLeagueGameScoringTests(TestCase):
         update_member_week_for_game(self.active_game)
 
         member_week = MemberWeek.objects.get(
-            league=self.league, week=self.week, user=self.user
+            league=self.league, period=self.week, user=self.user
         )
         self.assertEqual(member_week.picks_made, 1)
         self.assertEqual(member_week.correct, 1)
@@ -1804,7 +1806,7 @@ class LiveWeekSelectionTests(TestCase):
         )
 
     def test_uses_calendar_window_even_without_provider_week(self):
-        Game.objects.update(week=None)
+        Game.objects.update(period=None)
         self.assertEqual(get_live_week(self.league, now=self.now), self.previous)
         self.assertEqual(
             get_live_week(self.league, now=self.current_game.kickoff), self.current
@@ -1858,7 +1860,16 @@ class LiveWeekSelectionTests(TestCase):
             data = self.client.get(
                 reverse("api_live_standing"), {"league_id": self.league.id}
             ).json()
-        self.assertEqual(data, {"standing": None, "week_id": self.current.id})
+        pool = self.league.get_default_pool()
+        self.assertEqual(
+            data,
+            {
+                "standing": None,
+                "week_id": self.current.id,
+                "period_id": self.current.id,
+                "pool_id": pool.id,
+            },
+        )
 
 
     def test_standings_latest_keeps_previous_week_before_kickoff(self):

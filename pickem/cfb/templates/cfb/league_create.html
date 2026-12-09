@@ -38,7 +38,7 @@
                 </div>
 
                 <!-- League Description -->
-                <div class="form-control mb-6">
+                <div class="form-control mb-4">
                     <label class="label">
                         <span class="label-text font-semibold">Description (Optional)</span>
                     </label>
@@ -52,6 +52,25 @@
                         <span class="label-text-alt text-base-content/60">A brief description helps others understand your league</span>
                     </label>
                 </div>
+
+                <!-- Starting Sport -->
+                {% if available_sports %}
+                <div class="form-control mb-6">
+                    <label class="label">
+                        <span class="label-text font-semibold">Starting Sport</span>
+                    </label>
+                    <select name="sport" class="select select-bordered w-full">
+                        {% for sport in available_sports %}
+                        <option value="{{ sport.slug }}" {% if selected_sport == sport.slug %}selected{% endif %}>
+                            {{ sport.name }} ({{ sport.short_name }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <label class="label">
+                        <span class="label-text-alt text-base-content/60">You can add more sports and pools to this league anytime from the league page.</span>
+                    </label>
+                </div>
+                {% endif %}
 
                 <div class="form-control mb-4">
                     <label class="label">

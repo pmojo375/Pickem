@@ -5,31 +5,31 @@ from typing import Any, Dict, Optional, Tuple
 
 from django.db import connections, transaction
 
-from cfb.models import League, LeagueRules, Season
+from cfb.models import League, LeagueRules, Pool, Season, Sport
 
 logger = logging.getLogger(__name__)
 
-# season_end_week is season-specific (points at a Week in the old season).
+# season_end_period is season-specific (points at a Period in the old season).
 RULES_SKIP_FIELDS = {
     "id",
     "pk",
     "season",
     "season_id",
-    "season_end_week",
-    "season_end_week_id",
+    "season_end_period",
+    "season_end_period_id",
     "created_at",
     "updated_at",
 }
 
 
 class SeasonAlreadyExistsError(ValueError):
-    """Raised when attempting to start a season year that already exists."""
+    """Raised when attempting to start a season year that already exists for a sport."""
 
 
 def _clone_league_rules(previous_season: Season, new_season: Season) -> int:
-    """Copy every LeagueRules row from the previous season onto the new season."""
+    """Copy every LeagueRules row from the previous season onto the new season (same sport)."""
     copied = 0
-    for rules in LeagueRules.objects.filter(season=previous_season):
+    for rules in LeagueRules.objects.filter(season=previous_season).select_related("pool"):
         data: Dict[str, Any] = {}
         for field in rules._meta.concrete_fields:
             if field.primary_key or field.name in RULES_SKIP_FIELDS or field.attname in RULES_SKIP_FIELDS:
@@ -44,24 +44,24 @@ def _clone_league_rules(previous_season: Season, new_season: Season) -> int:
     return copied
 
 
-def _run_initialize_in_thread(year: int) -> None:
-    """Run CFBD season init in-process when no Celery worker is available."""
+def _run_initialize_in_thread(year: int, sport_slug: str) -> None:
+    """Run sport season init in-process when no Celery worker is available."""
     try:
         from cfb.tasks import initialize_season
 
-        initialize_season(year)
+        initialize_season(year, sport_slug=sport_slug)
     except Exception:
-        logger.exception("Background initialize_season failed for %s", year)
+        logger.exception("Background initialize_season failed for %s (%s)", year, sport_slug)
     finally:
         connections.close_all()
 
 
-def _start_initialize(year: int) -> Tuple[bool, Optional[str], Optional[str]]:
+def _start_initialize(year: int, sport_slug: str = "cfb") -> Tuple[bool, Optional[str], Optional[str]]:
     """
-    Start CFBD initialization.
+    Start provider initialization for a sport season.
 
     Prefers a live Celery worker. If none is reachable, runs the same task in a
-    background thread so season creation still pulls calendar/teams/games.
+    background thread so season creation still pulls periods/teams/games.
 
     Returns (started, mode, error) where mode is "queued" or "background".
     """
@@ -70,43 +70,45 @@ def _start_initialize(year: int) -> Tuple[bool, Optional[str], Optional[str]]:
     try:
         inspect = initialize_season.app.control.inspect(timeout=1.0)
         if inspect and inspect.ping():
-            initialize_season.delay(year)
-            logger.info("Queued initialize_season for %s on Celery", year)
+            initialize_season.delay(year, sport_slug=sport_slug)
+            logger.info("Queued initialize_season for %s (%s) on Celery", year, sport_slug)
             return True, "queued", None
     except Exception as exc:
-        logger.warning("Celery unavailable for initialize_season %s: %s", year, exc)
+        logger.warning("Celery unavailable for initialize_season %s (%s): %s", year, sport_slug, exc)
 
     thread = threading.Thread(
         target=_run_initialize_in_thread,
-        args=(year,),
+        args=(year, sport_slug),
         daemon=True,
-        name=f"initialize-season-{year}",
+        name=f"initialize-season-{sport_slug}-{year}",
     )
     thread.start()
-    logger.info("Started initialize_season for %s in a background thread", year)
+    logger.info("Started initialize_season for %s (%s) in a background thread", year, sport_slug)
     return True, "background", None
 
 
-def start_new_season(year: int, name: str = "") -> Dict[str, Any]:
+def start_new_season(year: int, name: str = "", sport_slug: str = "cfb") -> Dict[str, Any]:
     """
-    Deactivate the current season, create and activate a new one, copy league rules,
-    and start CFBD initialization.
-
-    Returns a dict with season, previous_season, rules_copied, initialize_queued,
-    initialize_mode, and initialize_error.
+    Deactivate the current season for `sport_slug`, create and activate a new one,
+    copy pool rules for that sport, pause that sport's pools (and leagues whose
+    pools are only in that sport), and kick off provider initialization.
     """
-    season_name = (name or "").strip() or f"{year} Season"
+    sport = Sport.get_default(sport_slug)
+    season_name = (name or "").strip() or (
+        f"{year} Season" if sport.slug == "cfb" else f"{year} {sport.short_name} Season"
+    )
 
     with transaction.atomic():
-        if Season.objects.filter(year=year).exists():
+        if Season.objects.filter(sport=sport, year=year).exists():
             raise SeasonAlreadyExistsError(
-                f"A season for {year} already exists. Choose a different year."
+                f"A {sport.name} season for {year} already exists. Choose a different year."
             )
 
-        previous: Optional[Season] = Season.objects.filter(is_active=True).first()
-        Season.objects.filter(is_active=True).update(is_active=False)
+        previous: Optional[Season] = Season.objects.filter(sport=sport, is_active=True).first()
+        Season.objects.filter(sport=sport, is_active=True).update(is_active=False)
 
         season = Season.objects.create(
+            sport=sport,
             year=year,
             name=season_name,
             is_active=True,
@@ -115,17 +117,35 @@ def start_new_season(year: int, name: str = "") -> Dict[str, Any]:
         rules_copied = 0
         if previous:
             rules_copied = _clone_league_rules(previous, season)
-        leagues_paused = League.objects.update(
+
+        pools_paused = Pool.objects.filter(sport=sport).update(
             is_active=False,
             season_opt_in_required=True,
         )
 
-    initialize_queued, initialize_mode, initialize_error = _start_initialize(year)
+        # Pause leagues that have no active pools in other sports (preserves
+        # single-sport CFB opt-in workflow without disrupting multi-sport leagues).
+        other_active_league_ids = set(
+            Pool.objects.exclude(sport=sport)
+            .filter(is_active=True)
+            .values_list("league_id", flat=True)
+        )
+        leagues_to_pause_qs = League.objects.exclude(pk__in=other_active_league_ids)
+        if sport.slug != "cfb":
+            leagues_to_pause_qs = leagues_to_pause_qs.filter(pools__sport=sport).distinct()
+        leagues_paused = leagues_to_pause_qs.update(
+            is_active=False,
+            season_opt_in_required=True,
+        )
+
+    initialize_queued, initialize_mode, initialize_error = _start_initialize(year, sport_slug=sport.slug)
 
     return {
+        "sport": sport,
         "season": season,
         "previous_season": previous,
         "rules_copied": rules_copied,
+        "pools_paused": pools_paused,
         "leagues_paused": leagues_paused,
         "initialize_queued": initialize_queued,
         "initialize_mode": initialize_mode,

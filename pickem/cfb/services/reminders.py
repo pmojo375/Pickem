@@ -1,8 +1,8 @@
-"""Pick reminder emails for members with incomplete weekly picks."""
+"""Pick reminder emails for members with incomplete period picks."""
 import logging
 import smtplib
 from datetime import timedelta
-from typing import Optional
+from typing import Optional, Union
 from urllib.parse import urljoin
 
 from django.conf import settings
@@ -13,33 +13,54 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
 
-from cfb.models import LeagueGame, LeagueMembership, LeagueRules, Pick, Week, user_notification_emails
+from cfb.models import (
+    League,
+    LeagueGame,
+    LeagueMembership,
+    LeagueRules,
+    Period,
+    Pick,
+    Pool,
+    user_notification_emails,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def reminder_cache_key(league_id: int, week_id: int) -> str:
-    return f"{settings.REDIS_KEY_PICK_REMINDER_PREFIX}{league_id}:{week_id}"
+def _resolve_pool_and_league(pool_or_league: Union[Pool, League], *, pool: Optional[Pool] = None, sport=None):
+    if isinstance(pool_or_league, Pool):
+        return pool_or_league, pool_or_league.league
+    if pool is not None:
+        return pool, pool.league
+    return pool_or_league.get_default_pool(sport=sport, create=False), pool_or_league
 
 
-def already_sent(league_id: int, week_id: int) -> bool:
-    return bool(cache.get(reminder_cache_key(league_id, week_id)))
+def reminder_cache_key(pool_or_league_id: int, period_id: int) -> str:
+    return f"{settings.REDIS_KEY_PICK_REMINDER_PREFIX}{pool_or_league_id}:{period_id}"
 
 
-def mark_sent(league_id: int, week_id: int) -> None:
+def already_sent(pool_or_league_id: int, period_id: int) -> bool:
+    return bool(cache.get(reminder_cache_key(pool_or_league_id, period_id)))
+
+
+def mark_sent(pool_or_league_id: int, period_id: int) -> None:
     cache.set(
-        reminder_cache_key(league_id, week_id),
+        reminder_cache_key(pool_or_league_id, period_id),
         True,
         timeout=settings.REDIS_KEY_PICK_REMINDER_TTL,
     )
 
 
-def first_league_kickoff(league, week: Week):
+def first_league_kickoff(league_or_pool: Union[League, Pool], week: Period, *, pool: Optional[Pool] = None):
+    resolved_pool, league = _resolve_pool_and_league(
+        league_or_pool, pool=pool, sport=week.season.sport if week and week.season_id else None
+    )
+    filters = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
     return (
         LeagueGame.objects.filter(
-            league=league,
+            **filters,
             is_active=True,
-            game__week=week,
+            game__period=week,
             game__season=week.season,
         )
         .order_by("game__kickoff")
@@ -54,13 +75,19 @@ def required_pick_count(rules: LeagueRules, week_game_count: int) -> int:
     return week_game_count
 
 
-def incomplete_members(league, week: Week, rules: LeagueRules):
-    """Active members missing required picks and/or key picks for the week."""
+def incomplete_members(league_or_pool: Union[League, Pool], week: Period, rules: LeagueRules, *, pool: Optional[Pool] = None):
+    """Active members missing required picks and/or key picks for the period."""
+    resolved_pool, league = _resolve_pool_and_league(
+        league_or_pool,
+        pool=pool or (rules.pool if rules and rules.pool_id else None),
+        sport=week.season.sport if week and week.season_id else None,
+    )
+    lg_filters = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
     week_game_ids = list(
         LeagueGame.objects.filter(
-            league=league,
+            **lg_filters,
             is_active=True,
-            game__week=week,
+            game__period=week,
             game__season=week.season,
         ).values_list("game_id", flat=True)
     )
@@ -68,14 +95,13 @@ def incomplete_members(league, week: Week, rules: LeagueRules):
         return []
 
     required_picks = required_pick_count(rules, len(week_game_ids))
-    required_key_picks = (
-        rules.number_of_key_picks if rules.key_picks_enabled else 0
-    )
+    required_key_picks = rules.number_of_key_picks if rules.key_picks_enabled else 0
 
+    pick_filters = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
     pick_stats = {
         row["user_id"]: row
         for row in (
-            Pick.objects.filter(league=league, game_id__in=week_game_ids)
+            Pick.objects.filter(**pick_filters, game_id__in=week_game_ids)
             .values("user_id")
             .annotate(
                 pick_count=Count("id"),
@@ -113,12 +139,15 @@ def incomplete_members(league, week: Week, rules: LeagueRules):
     return incomplete
 
 
-def _absolute_picks_url(league_id: int) -> str:
+def _absolute_picks_url(league_id: int, pool_id: Optional[int] = None) -> str:
     path = reverse("picks")
-    return urljoin(f"{settings.SITE_URL}/", f"{path.lstrip('/')}?league_id={league_id}")
+    qs = f"league_id={league_id}"
+    if pool_id is not None:
+        qs += f"&pool_id={pool_id}"
+    return urljoin(f"{settings.SITE_URL}/", f"{path.lstrip('/')}?{qs}")
 
 
-def send_pick_reminder_email(user, league, week: Week, first_kickoff, status: dict) -> bool:
+def send_pick_reminder_email(user, league, week: Period, first_kickoff, status: dict, *, pool: Optional[Pool] = None) -> bool:
     emails = user_notification_emails(user)
     if not emails:
         return False
@@ -128,9 +157,11 @@ def send_pick_reminder_email(user, league, week: Week, first_kickoff, status: di
         {
             "user": user,
             "league": league,
+            "pool": pool,
             "week": week,
+            "period": week,
             "first_kickoff": timezone.localtime(first_kickoff),
-            "picks_url": _absolute_picks_url(league.id),
+            "picks_url": _absolute_picks_url(league.id, pool.id if pool else None),
             "picks_made": status["picks_made"],
             "picks_required": status["picks_required"],
             "missing_picks": status["missing_picks"],
@@ -143,7 +174,7 @@ def send_pick_reminder_email(user, league, week: Week, first_kickoff, status: di
     )
     try:
         send_mail(
-            subject=f"Reminder: finish your {league.name} picks (Week {week.number})",
+            subject=f"Reminder: finish your {league.name} picks ({week.display_name})",
             message=body,
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=emails,
@@ -151,7 +182,7 @@ def send_pick_reminder_email(user, league, week: Week, first_kickoff, status: di
         )
     except (OSError, smtplib.SMTPException, BadHeaderError):
         logger.exception(
-            "Failed to send pick reminder to %s for league %s week %s",
+            "Failed to send pick reminder to %s for league %s period %s",
             ", ".join(emails),
             league.id,
             week.id,
@@ -162,7 +193,7 @@ def send_pick_reminder_email(user, league, week: Week, first_kickoff, status: di
 
 def process_league_reminders(
     rules: LeagueRules,
-    week: Week,
+    week: Period,
     *,
     before_kickoff: Optional[timedelta] = None,
     now=None,
@@ -172,11 +203,7 @@ def process_league_reminders(
 ) -> dict:
     """
     If now is within [first_kickoff - before_kickoff, first_kickoff), email
-    incomplete active members once per league/week.
-
-    force: ignore the time window (still respects already_sent unless clear_sent).
-    dry_run: report recipients without sending or marking sent.
-    clear_sent: drop the Redis dedupe key before running.
+    incomplete active members once per pool/period.
     """
     now = now or timezone.now()
     before_kickoff = (
@@ -185,9 +212,14 @@ def process_league_reminders(
         else before_kickoff
     )
     league = rules.league
+    pool = rules.pool if rules.pool_id else league.get_default_pool(sport=week.season.sport, create=False)
+    cache_owner_id = pool.id if pool else league.id
+
     result = {
         "league_id": league.id,
+        "pool_id": pool.id if pool else None,
         "week_id": week.id,
+        "period_id": week.id,
         "sent": 0,
         "skipped": 0,
         "failed": 0,
@@ -199,13 +231,13 @@ def process_league_reminders(
     }
 
     if clear_sent:
-        cache.delete(reminder_cache_key(league.id, week.id))
+        cache.delete(reminder_cache_key(cache_owner_id, week.id))
 
-    if already_sent(league.id, week.id) and not dry_run:
+    if already_sent(cache_owner_id, week.id) and not dry_run:
         result["status"] = "already_sent"
         return result
 
-    first_kickoff = first_league_kickoff(league, week)
+    first_kickoff = first_league_kickoff(pool or league, week)
     if not first_kickoff:
         result["status"] = "no_games"
         return result
@@ -222,7 +254,7 @@ def process_league_reminders(
             result["status"] = "past_kickoff"
             return result
 
-    members = incomplete_members(league, week, rules)
+    members = incomplete_members(pool or league, week, rules)
     for status in members:
         emails = user_notification_emails(status["user"])
         if not emails:
@@ -245,7 +277,7 @@ def process_league_reminders(
             continue
 
         if send_pick_reminder_email(
-            status["user"], league, week, first_kickoff, status
+            status["user"], league, week, first_kickoff, status, pool=pool
         ):
             result["sent"] += 1
         else:
@@ -255,7 +287,6 @@ def process_league_reminders(
         result["status"] = "dry_run"
         return result
 
-    # Mark processed so we only attempt once per league/week in the window.
-    mark_sent(league.id, week.id)
+    mark_sent(cache_owner_id, week.id)
     result["status"] = "processed"
     return result

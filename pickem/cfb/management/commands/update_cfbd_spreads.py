@@ -28,6 +28,12 @@ class Command(BaseCommand):
             help='Week number (e.g., 1, 2, 3...)',
         )
         parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
+        )
+        parser.add_argument(
             '--season-type',
             type=str,
             default='regular',
@@ -44,14 +50,30 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         season_year = options['season']
         week = options['week']
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
         season_type = options['season_type']
         preferred_provider = options['provider']
         
         # Verify season exists
         try:
-            season = Season.objects.get(year=season_year)
+            season = Season.objects.select_related('sport').get(sport__slug=sport_slug, year=season_year)
         except Season.DoesNotExist:
-            raise CommandError(f'Season {season_year} does not exist')
+            raise CommandError(f'Season {sport_slug} {season_year} does not exist')
+
+        if sport_slug != 'cfb':
+            from cfb.services.sports.sync import sync_spreads
+            from cfb.models import Period
+            period = Period.objects.filter(
+                season=season, number=week, season_type=season_type
+            ).first()
+            summary = sync_spreads(
+                season,
+                period=period,
+                season_type=season_type,
+                preferred_provider=preferred_provider,
+            )
+            self.stdout.write(self.style.SUCCESS(f'Synced spreads for {sport_slug} {season_year}: {summary}'))
+            return
 
         self.stdout.write(
             self.style.WARNING(
@@ -179,11 +201,11 @@ class Command(BaseCommand):
         away_team_name: str
     ) -> tuple[Optional[Game], bool]:
         """
-        Find a game in the database by season, week, and team names.
+        Find a game in the database by season, period, and team names.
         Uses fuzzy matching for team names.
         """
-        # week is a week *number*; Game.week is a FK to Week
-        week_filter = {'week__number': week, 'week__season_type': season_type}
+        # week is a period *number*; Game.period is a FK to Period
+        week_filter = {'period__number': week, 'period__season_type': season_type}
 
         games = Game.objects.filter(season=season, season_type=season_type, **week_filter)
         game, reversed_sides = find_spread_match(games, home_team_name, away_team_name)

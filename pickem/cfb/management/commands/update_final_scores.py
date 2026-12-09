@@ -4,7 +4,7 @@ Useful for backfilling or ensuring all final games have updated scores.
 """
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
-from cfb.models import Season, Game, Week
+from cfb.models import Season, Game, Period
 from cfb.services.live import fetch_and_store_live_scores
 import logging
 
@@ -22,9 +22,15 @@ class Command(BaseCommand):
             default=None
         )
         parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug when filtering by --season (default: cfb)',
+        )
+        parser.add_argument(
             '--week',
             type=int,
-            help='Specific week to update (optional). If omitted, updates all weeks.',
+            help='Specific period/week to update (optional). If omitted, updates all periods.',
             default=None
         )
         parser.add_argument(
@@ -41,6 +47,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         season_year = options.get('season')
+        sport_slug = (options.get('sport') or 'cfb').strip().lower()
         week = options.get('week')
         days = options['days']
         dry_run = options['dry_run']
@@ -55,23 +62,23 @@ class Command(BaseCommand):
         games_query = Game.objects.filter(
             kickoff__gte=lookback_date,
             kickoff__lte=now
-        ).select_related('home_team', 'away_team', 'week', 'season')
+        ).select_related('home_team', 'away_team', 'period', 'season')
 
         # Apply season filter if provided
         if season_year:
             try:
-                season = Season.objects.get(year=season_year)
+                season = Season.objects.get(sport__slug=sport_slug, year=season_year)
                 games_query = games_query.filter(season=season)
             except Season.DoesNotExist:
-                raise CommandError(f'Season {season_year} does not exist')
+                raise CommandError(f'Season {sport_slug} {season_year} does not exist')
         
-        # Apply week filter if provided
+        # Apply period filter if provided
         if week and season_year:
             try:
-                week_obj = Week.objects.get(season=season, number=week, season_type='regular')
-                games_query = games_query.filter(week=week_obj)
-            except Week.DoesNotExist:
-                raise CommandError(f'Week {week} does not exist for season {season_year}')
+                week_obj = Period.objects.get(season=season, number=week, season_type='regular')
+                games_query = games_query.filter(period=week_obj)
+            except Period.DoesNotExist:
+                raise CommandError(f'Period {week} does not exist for season {sport_slug} {season_year}')
 
         # Get games that have started
         games = games_query.filter(kickoff__lte=now)

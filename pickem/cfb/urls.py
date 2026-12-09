@@ -46,6 +46,8 @@ urlpatterns = [
     path('leagues/<int:league_id>/leave/', views.league_leave_view, name='league_leave'),
     path('leagues/<int:league_id>/members/<int:membership_id>/status/', views.league_member_status_view, name='league_member_status'),
     path('leagues/<int:league_id>/members/<int:membership_id>/paid/', views.league_member_paid_view, name='league_member_paid'),
+    path('leagues/<int:league_id>/pools/create/', views.league_pool_create_view, name='league_pool_create'),
+    path('leagues/<int:league_id>/pools/<int:pool_id>/toggle/', views.league_pool_toggle_view, name='league_pool_toggle'),
     # App utility endpoints (avoid Django admin path)
     path('cfb-admin/import-schedule/', views.admin_import_schedule, name='admin_import_schedule'),
     path('cfb-admin/update-live/', views.admin_update_live, name='admin_update_live'),

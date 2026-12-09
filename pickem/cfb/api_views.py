@@ -40,24 +40,37 @@ def _serialize_team(team) -> Dict[str, Any]:
 def _serialize_game(game: Game, include_cached_data: bool = True) -> Dict[str, Any]:
     """
     Serialize a Game instance to dictionary.
-    
-    Args:
-        game: Game instance to serialize
-        include_cached_data: Whether to include additional cached ESPN data
     """
+    sport = game.season.sport if game.season_id and game.season.sport_id else None
     data = {
         'id': game.id,
         'external_id': game.external_id,
+        'provider_id': game.provider_id,
+        'sport': {
+            'slug': sport.slug,
+            'name': sport.name,
+            'short_name': sport.short_name,
+            'game_period_unit': sport.game_period_unit,
+            'is_football': sport.is_football,
+        } if sport else None,
         'home_team': _serialize_team(game.home_team),
         'away_team': _serialize_team(game.away_team),
+        'home_seed': game.home_seed,
+        'away_seed': game.away_seed,
+        'tournament': game.tournament or '',
+        'tournament_round': game.tournament_round or '',
+        'tournament_region': game.tournament_region or '',
         'kickoff': game.kickoff.isoformat(),
+        'start_time': game.kickoff.isoformat(),
         'home_score': game.home_score,
         'away_score': game.away_score,
         'quarter': game.quarter,
+        'period_label': game.display_period,
         'clock': game.clock,
         'possession': game.possession or '',
         'down_distance_text': game.down_distance_text or '',
         'ball_on': game.ball_on or '',
+        'sport_data': game.sport_data or {},
         'is_final': game.is_final,
         'spread': {
             'home': float(game.current_home_spread) if game.current_home_spread else None,
@@ -65,7 +78,6 @@ def _serialize_game(game: Game, include_cached_data: bool = True) -> Dict[str, A
         },
     }
 
-    # Include cached ESPN data if requested
     if include_cached_data and game.external_id:
         cache_key = f"{settings.REDIS_KEY_GAME_PREFIX}{game.external_id}"
         cached_data = cache.get(cache_key)
@@ -82,54 +94,35 @@ def _serialize_game(game: Game, include_cached_data: bool = True) -> Dict[str, A
 def games_list(request):
     """
     Public API endpoint to list games with optional filtering.
-    
+
     Query parameters:
+        - sport: Filter by sport slug (e.g. cfb, cbb)
         - date: Filter by date (YYYY-MM-DD format)
         - live: Filter for live games only (true/false)
-        - season: Filter by season year (defaults to active season)
+        - season: Filter by season year (defaults to active seasons)
+        - tournament: Filter by tournament code (e.g. NCAA)
         - team: Filter by team ID
         - ids: Comma-separated game IDs to return
         - limit: Maximum number of results (default: 100, max: 500)
-    
-    Example:
-        /api/games?date=2024-09-28&live=true
-        /api/games?season=2024&team=123
     """
     try:
-        # Get query parameters
+        sport_slug = (request.GET.get('sport') or '').strip().lower()
         date_str = request.GET.get('date')
         live_only = request.GET.get('live', '').lower() == 'true'
         season_year = request.GET.get('season')
+        tournament = (request.GET.get('tournament') or '').strip()
         team_id = request.GET.get('team')
         game_ids = request.GET.get('ids')
         limit = min(int(request.GET.get('limit', 100)), 500)
 
-        # Start with base queryset
         games = Game.objects.select_related(
             'home_team',
             'away_team',
-            'season'
+            'season__sport',
         ).order_by('kickoff')
 
-        # Filter by season
-        if season_year:
-            try:
-                season = Season.objects.get(year=int(season_year))
-                games = games.filter(season=season)
-            except (Season.DoesNotExist, ValueError):
-                return JsonResponse({
-                    'error': f'Season {season_year} not found'
-                }, status=404)
-        else:
-            # Default to active season
-            active_season = Season.objects.filter(is_active=True).first()
-            if active_season:
-                games = games.filter(season=active_season)
-
-        # Let polling clients request exactly the games rendered on the page.
-        # This must happen before slicing so late-season games are not hidden by
-        # the endpoint's kickoff ordering and result limit.
         if game_ids:
+            # Explicit ID requests bypass season filter so any rendered sport/pool works
             try:
                 requested_ids = {
                     int(game_id) for game_id in game_ids.split(',') if game_id
@@ -141,8 +134,31 @@ def games_list(request):
                 return JsonResponse({
                     'error': 'Invalid game IDs. Provide up to 500 comma-separated integers'
                 }, status=400)
+        else:
+            if season_year:
+                try:
+                    year_int = int(season_year)
+                except ValueError:
+                    return JsonResponse({'error': f'Season {season_year} not found'}, status=404)
+                seasons_qs = Season.objects.filter(year=year_int)
+                if sport_slug:
+                    seasons_qs = seasons_qs.filter(sport__slug=sport_slug)
+                if not seasons_qs.exists():
+                    return JsonResponse({'error': f'Season {season_year} not found'}, status=404)
+                games = games.filter(season__in=seasons_qs)
+            else:
+                active_seasons = Season.objects.filter(is_active=True)
+                if sport_slug:
+                    active_seasons = active_seasons.filter(sport__slug=sport_slug)
+                if active_seasons.exists():
+                    games = games.filter(season__in=active_seasons)
 
-        # Filter by date
+        if sport_slug:
+            games = games.filter(season__sport__slug=sport_slug)
+
+        if tournament:
+            games = games.filter(tournament__iexact=tournament)
+
         if date_str:
             try:
                 target_date = datetime.strptime(date_str, '%Y-%m-%d').date()
@@ -156,9 +172,7 @@ def games_list(request):
                     'error': 'Invalid date format. Use YYYY-MM-DD'
                 }, status=400)
 
-        # Filter by live status
         if live_only:
-            # Live games are those that have started but not finished
             now = timezone.now()
             games = games.filter(
                 kickoff__lte=now,
@@ -168,7 +182,6 @@ def games_list(request):
                 away_score__isnull=True
             )
 
-        # Filter by team
         if team_id:
             try:
                 from django.db.models import Q
@@ -181,13 +194,8 @@ def games_list(request):
                     'error': 'Invalid team ID'
                 }, status=400)
 
-        # Apply limit
         games = games[:limit]
-
-        # Serialize results
         game_list = [_serialize_game(game) for game in games]
-
-        # Get live state from cache for metadata
         live_state = cache.get(settings.REDIS_KEY_LIVE_STATE) or {}
 
         return JsonResponse({
@@ -208,74 +216,55 @@ def games_list(request):
 
 
 @require_GET
-@cache_page(60)  # Cache for 1 minute
+@cache_page(60)
 def game_detail(request, game_id):
-    """
-    Get detailed information about a specific game.
-    
-    Args:
-        game_id: Database ID of the game
-    
-    Example:
-        /api/games/123
-    """
+    """Get detailed information about a specific game."""
     try:
         game = Game.objects.select_related(
             'home_team',
             'away_team',
-            'season'
+            'season__sport',
         ).get(id=game_id)
 
         game_data = _serialize_game(game, include_cached_data=True)
-
-        # Add additional details
         game_data['season'] = {
             'year': game.season.year,
             'name': game.season.name,
+            'sport': game.season.sport.slug,
         }
 
-        return JsonResponse({
-            'game': game_data
-        })
+        return JsonResponse({'game': game_data})
 
     except Game.DoesNotExist:
-        return JsonResponse({
-            'error': 'Game not found'
-        }, status=404)
+        return JsonResponse({'error': 'Game not found'}, status=404)
     except Exception as e:
         logger.error(f"Error in game_detail API: {e}", exc_info=True)
-        return JsonResponse({
-            'error': 'Internal server error'
-        }, status=500)
+        return JsonResponse({'error': 'Internal server error'}, status=500)
 
 
 @require_GET
 def live_games(request):
-    """
-    Get all currently live games.
-    This endpoint is not cached to ensure real-time data.
-    
-    Example:
-        /api/games/live
-    """
+    """Get all currently live games across active sports (or filtered by ?sport=)."""
     try:
         now = timezone.now()
-        
-        # Get active season
-        active_season = Season.objects.filter(is_active=True).first()
-        if not active_season:
+        sport_slug = (request.GET.get('sport') or '').strip().lower()
+
+        active_seasons = Season.objects.filter(is_active=True)
+        if sport_slug:
+            active_seasons = active_seasons.filter(sport__slug=sport_slug)
+        if not active_seasons.exists():
             return JsonResponse({
                 'games': [],
                 'count': 0,
                 'message': 'No active season'
             })
 
-        # Find live games
         live_games_qs = Game.objects.select_related(
             'home_team',
-            'away_team'
+            'away_team',
+            'season__sport',
         ).filter(
-            season=active_season,
+            season__in=active_seasons,
             kickoff__lte=now,
             is_final=False
         ).exclude(
@@ -293,43 +282,35 @@ def live_games(request):
 
     except Exception as e:
         logger.error(f"Error in live_games API: {e}", exc_info=True)
-        return JsonResponse({
-            'error': 'Internal server error'
-        }, status=500)
+        return JsonResponse({'error': 'Internal server error'}, status=500)
 
 
 @require_GET
-@cache_page(60)  # Cache for 1 minute
+@cache_page(60)
 def upcoming_games(request):
-    """
-    Get upcoming games (not yet started).
-    
-    Query parameters:
-        - days: Number of days to look ahead (default: 7, max: 30)
-    
-    Example:
-        /api/games/upcoming?days=3
-    """
+    """Get upcoming games (not yet started) across active sports or ?sport=."""
     try:
         days = min(int(request.GET.get('days', 7)), 30)
+        sport_slug = (request.GET.get('sport') or '').strip().lower()
         now = timezone.now()
         end_date = now + timedelta(days=days)
 
-        # Get active season
-        active_season = Season.objects.filter(is_active=True).first()
-        if not active_season:
+        active_seasons = Season.objects.filter(is_active=True)
+        if sport_slug:
+            active_seasons = active_seasons.filter(sport__slug=sport_slug)
+        if not active_seasons.exists():
             return JsonResponse({
                 'games': [],
                 'count': 0,
                 'message': 'No active season'
             })
 
-        # Find upcoming games
         upcoming_games_qs = Game.objects.select_related(
             'home_team',
-            'away_team'
+            'away_team',
+            'season__sport',
         ).filter(
-            season=active_season,
+            season__in=active_seasons,
             kickoff__gte=now,
             kickoff__lte=end_date
         ).order_by('kickoff')[:100]
@@ -347,40 +328,32 @@ def upcoming_games(request):
 
     except Exception as e:
         logger.error(f"Error in upcoming_games API: {e}", exc_info=True)
-        return JsonResponse({
-            'error': 'Internal server error'
-        }, status=500)
+        return JsonResponse({'error': 'Internal server error'}, status=500)
 
 
 @require_GET
-@cache_page(120)  # Cache for 2 minutes
+@cache_page(120)
 def system_status(request):
-    """
-    Get system status including circuit breaker state and polling info.
-    Useful for monitoring and debugging.
-    
-    Example:
-        /api/system/status
-    """
+    """Get system status including polling info and active seasons across all sports."""
     try:
-        # Get live state
         live_state = cache.get(settings.REDIS_KEY_LIVE_STATE) or {}
-
-        # Get last poll time
         last_poll_timestamp = cache.get(settings.REDIS_KEY_LAST_POLL)
         last_poll = None
         if last_poll_timestamp:
             last_poll = datetime.fromtimestamp(last_poll_timestamp).isoformat()
 
-        # Get active season info
-        active_season = Season.objects.filter(is_active=True).first()
-        season_info = None
-        if active_season:
-            season_info = {
-                'year': active_season.year,
-                'name': active_season.name,
-                'total_games': Game.objects.filter(season=active_season).count(),
+        active_seasons_qs = Season.objects.select_related('sport').filter(is_active=True)
+        active_seasons_info = [
+            {
+                'sport': s.sport.slug,
+                'sport_name': s.sport.name,
+                'year': s.year,
+                'name': s.name,
+                'total_games': Game.objects.filter(season=s).count(),
             }
+            for s in active_seasons_qs
+        ]
+        season_info = active_seasons_info[0] if active_seasons_info else None
 
         return JsonResponse({
             'status': 'ok',
@@ -388,15 +361,13 @@ def system_status(request):
             'live_state': live_state,
             'last_poll': last_poll,
             'active_season': season_info,
+            'active_seasons': active_seasons_info,
             'polling_optimized': True
         })
 
     except Exception as e:
         logger.error(f"Error in system_status API: {e}", exc_info=True)
-        return JsonResponse({
-            'status': 'error',
-            'error': str(e)
-        }, status=500)
+        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
 
 
 @require_GET
@@ -418,24 +389,23 @@ def game_spread_history(request, game_id):
         # Get the game
         game = Game.objects.select_related('home_team', 'away_team').get(id=game_id)
         
-        # Get locked spread info if league_id is provided
+        # Get locked spread info if pool_id or league_id is provided
         locked_spread = None
+        pool_id = request.GET.get('pool_id')
         league_id = request.GET.get('league_id')
-        if league_id:
-            try:
-                league_game = LeagueGame.objects.get(
-                    league_id=league_id,
-                    game=game,
-                    is_active=True
-                )
-                if league_game.locked_home_spread is not None:
-                    locked_spread = {
-                        'home_spread': float(league_game.locked_home_spread),
-                        'away_spread': float(league_game.locked_away_spread),
-                        'locked_at': league_game.spread_locked_at.isoformat() if league_game.spread_locked_at else None
-                    }
-            except LeagueGame.DoesNotExist:
-                pass
+        if pool_id or league_id:
+            lg_filters = {'game': game, 'is_active': True}
+            if pool_id:
+                lg_filters['pool_id'] = pool_id
+            else:
+                lg_filters['league_id'] = league_id
+            league_game = LeagueGame.objects.filter(**lg_filters).first()
+            if league_game and league_game.locked_home_spread is not None:
+                locked_spread = {
+                    'home_spread': float(league_game.locked_home_spread),
+                    'away_spread': float(league_game.locked_away_spread),
+                    'locked_at': league_game.spread_locked_at.isoformat() if league_game.spread_locked_at else None
+                }
         
         # Get historical spreads from GameSpread model
         spreads = GameSpread.objects.filter(game=game).order_by('timestamp')

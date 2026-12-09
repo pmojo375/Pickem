@@ -8,11 +8,11 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from cfb.models import LeagueGame, Season, Week
+from cfb.models import LeagueGame, Period, Season
 
 
 class Command(BaseCommand):
-    help = 'Lock current spreads onto league games for a given week'
+    help = 'Lock current spreads onto league games for a given period/week'
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -23,7 +23,13 @@ class Command(BaseCommand):
         parser.add_argument(
             'week',
             type=int,
-            help='Week number (e.g., 1, 2, 3...)',
+            help='Period/week number (e.g., 1, 2, 3...)',
+        )
+        parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
         )
         parser.add_argument(
             '--season-type',
@@ -51,37 +57,38 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         season_year = options['season']
         week_num = options['week']
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
         season_type = options['season_type']
         league_name = options.get('league')
         force = options['force']
         dry_run = options['dry_run']
 
         try:
-            season = Season.objects.get(year=season_year)
+            season = Season.objects.get(sport__slug=sport_slug, year=season_year)
         except Season.DoesNotExist:
-            raise CommandError(f'Season {season_year} does not exist')
+            raise CommandError(f'Season {sport_slug} {season_year} does not exist')
 
         try:
-            week = Week.objects.get(
+            week = Period.objects.get(
                 season=season,
                 number=week_num,
                 season_type=season_type,
             )
-        except Week.DoesNotExist:
+        except Period.DoesNotExist:
             raise CommandError(
-                f'Week {week_num} ({season_type}) does not exist for season {season_year}'
+                f'Period {week_num} ({season_type}) does not exist for season {sport_slug} {season_year}'
             )
 
         self.stdout.write(
             self.style.SUCCESS(
-                f'Locking current spreads for {season_year} {season_type} week {week_num}'
+                f'Locking current spreads for {sport_slug} {season_year} {season_type} {week.display_name}'
             )
         )
 
         league_games = LeagueGame.objects.filter(
-            game__week=week,
+            game__period=week,
             is_active=True,
-        ).select_related('game', 'game__home_team', 'game__away_team', 'league')
+        ).select_related('game', 'game__home_team', 'game__away_team', 'league', 'pool')
 
         if league_name:
             league_games = league_games.filter(league__name__iexact=league_name)

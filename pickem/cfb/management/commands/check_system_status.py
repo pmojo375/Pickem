@@ -16,14 +16,17 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         self.stdout.write(self.style.HTTP_INFO('=== Game Auto-Update System Status ===\n'))
 
-        # Active Season
-        active_season = Season.objects.filter(is_active=True).first()
-        if active_season:
-            self.stdout.write(
-                self.style.SUCCESS(f'✓ Active Season: {active_season.year} - {active_season.name}')
-            )
-            total_games = Game.objects.filter(season=active_season).count()
-            self.stdout.write(f'  Total games: {total_games}')
+        # Active Seasons
+        active_seasons = list(Season.objects.filter(is_active=True).select_related('sport').order_by('sport__slug', '-year'))
+        if active_seasons:
+            for active_season in active_seasons:
+                self.stdout.write(
+                    self.style.SUCCESS(
+                        f'✓ Active Season [{active_season.sport.short_name}]: {active_season.year} - {active_season.name}'
+                    )
+                )
+                total_games = Game.objects.filter(season=active_season).count()
+                self.stdout.write(f'  Total games: {total_games}')
         else:
             self.stdout.write(self.style.ERROR('✗ No active season found'))
 
@@ -62,25 +65,26 @@ class Command(BaseCommand):
         self.stdout.write(f'  Polling: Optimized (only when active games exist)')
 
         # Recent Games
-        if active_season:
+        if active_seasons:
             self.stdout.write(self.style.HTTP_INFO('\n--- Recent Games ---'))
             now = timezone.now()
             from datetime import timedelta
             
             recent_games = Game.objects.filter(
-                season=active_season,
+                season__in=active_seasons,
                 kickoff__gte=now - timedelta(days=2),
                 kickoff__lte=now + timedelta(days=1)
-            ).order_by('kickoff')[:10]
+            ).select_related('away_team', 'home_team', 'season__sport').order_by('kickoff')[:10]
 
             if recent_games:
                 for game in recent_games:
+                    period_label = game.display_period
                     status = 'FINAL' if game.is_final else (
-                        f'Q{game.quarter} {game.clock}' if game.quarter else 'Not Started'
+                        f'{period_label} {game.clock}' if period_label else 'Not Started'
                     )
                     score = f'{game.away_score or "-"} @ {game.home_score or "-"}'
                     self.stdout.write(
-                        f'  {game.away_team.abbreviation or game.away_team.name[:4]} @ '
+                        f'  [{game.season.sport.short_name}] {game.away_team.abbreviation or game.away_team.name[:4]} @ '
                         f'{game.home_team.abbreviation or game.home_team.name[:4]}: '
                         f'{score} - {status}'
                     )

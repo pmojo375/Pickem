@@ -6,7 +6,7 @@ This is useful for ensuring all finished games have their picks properly scored.
 """
 import logging
 from django.core.management.base import BaseCommand, CommandError
-from cfb.models import Game, Season, Week
+from cfb.models import Game, Period, Season
 from cfb.services.scoring import update_member_week_for_game
 
 logger = logging.getLogger(__name__)
@@ -22,9 +22,15 @@ class Command(BaseCommand):
             help='Season year to grade picks for (optional - grades all if not specified)',
         )
         parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug when filtering by --season (default: cfb)',
+        )
+        parser.add_argument(
             '--week',
             type=int,
-            help='Specific week number to grade (requires --season)',
+            help='Specific period/week number to grade (requires --season)',
         )
         parser.add_argument(
             '--force',
@@ -39,6 +45,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         season_year = options.get('season')
+        sport_slug = (options.get('sport') or 'cfb').strip().lower()
         week_num = options.get('week')
         force = options['force']
         dry_run = options['dry_run']
@@ -48,30 +55,30 @@ class Command(BaseCommand):
 
         if season_year:
             try:
-                season = Season.objects.get(year=season_year)
+                season = Season.objects.get(sport__slug=sport_slug, year=season_year)
                 games_query = games_query.filter(season=season)
-                self.stdout.write(self.style.SUCCESS(f'Grading picks for season {season_year}'))
+                self.stdout.write(self.style.SUCCESS(f'Grading picks for {sport_slug} season {season_year}'))
             except Season.DoesNotExist:
-                raise CommandError(f'Season {season_year} does not exist')
+                raise CommandError(f'Season {sport_slug} {season_year} does not exist')
 
             if week_num:
                 try:
-                    week = Week.objects.get(
+                    week = Period.objects.get(
                         season=season,
                         number=week_num,
                         season_type='regular',
                     )
-                    games_query = games_query.filter(week=week)
-                    self.stdout.write(self.style.SUCCESS(f'Grading picks for week {week_num}'))
-                except Week.DoesNotExist:
-                    raise CommandError(f'Week {week_num} does not exist for season {season_year}')
+                    games_query = games_query.filter(period=week)
+                    self.stdout.write(self.style.SUCCESS(f'Grading picks for {week.display_name}'))
+                except Period.DoesNotExist:
+                    raise CommandError(f'Period {week_num} does not exist for season {sport_slug} {season_year}')
         else:
             self.stdout.write(self.style.SUCCESS('Grading picks for all final games'))
 
         if force:
             self.stdout.write(self.style.WARNING('Force mode: regrading already-graded picks'))
 
-        final_games = games_query.select_related('home_team', 'away_team', 'week')
+        final_games = games_query.select_related('home_team', 'away_team', 'period')
         game_count = final_games.count()
 
         if not game_count:

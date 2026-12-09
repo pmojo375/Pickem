@@ -7,18 +7,24 @@ from typing import Dict, Optional
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from cfb.models import Season, Team, Ranking, Week
+from cfb.models import Season, Team, Ranking, Period
 from cfb.services.cfbd_api import get_cfbd_client
 
 
 class Command(BaseCommand):
-    help = 'Fetch and store poll rankings from CFBD API for an entire season'
+    help = 'Fetch and store poll rankings from the sport data provider for an entire season'
 
     def add_arguments(self, parser):
         parser.add_argument(
             'season',
             type=int,
             help='Season year (e.g., 2025)',
+        )
+        parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
         )
         parser.add_argument(
             '--season-type',
@@ -30,19 +36,31 @@ class Command(BaseCommand):
         parser.add_argument(
             '--week',
             type=int,
-            help='Specific week number (optional, default: fetch all weeks)',
+            help='Specific period/week number (optional, default: fetch all)',
         )
 
     def handle(self, *args, **options):
         season_year = options['season']
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
         season_type = options['season_type']
         week = options.get('week')
         
         # Verify season exists
         try:
-            season = Season.objects.get(year=season_year)
+            season = Season.objects.select_related('sport').get(sport__slug=sport_slug, year=season_year)
         except Season.DoesNotExist:
-            raise CommandError(f'Season {season_year} does not exist')
+            raise CommandError(f'Season {sport_slug} {season_year} does not exist')
+
+        if sport_slug != 'cfb':
+            from cfb.services.sports.sync import sync_rankings
+            period = (
+                Period.objects.filter(season=season, number=week, season_type=season_type).first()
+                if week is not None
+                else None
+            )
+            summary = sync_rankings(season, period=period, season_type=season_type)
+            self.stdout.write(self.style.SUCCESS(f'Synced rankings for {sport_slug} {season_year}: {summary}'))
+            return
 
         if week:
             self.stdout.write(
@@ -176,11 +194,11 @@ class Command(BaseCommand):
             return 'error'
 
         try:
-            week_obj = Week.objects.get(season=season, number=week, season_type=season_type)
-        except Week.DoesNotExist:
+            week_obj = Period.objects.get(season=season, number=week, season_type=season_type)
+        except Period.DoesNotExist:
             self.stdout.write(
                 self.style.WARNING(
-                    f'    Week {week} not found for {season.year} {season_type}'
+                    f'    Period {week} not found for {season.year} {season_type}'
                 )
             )
             return 'error'
@@ -189,7 +207,7 @@ class Command(BaseCommand):
         try:
             existing_ranking = Ranking.objects.get(
                 season=season,
-                week=week_obj,
+                period=week_obj,
                 season_type=season_type,
                 team=team,
                 poll=poll_name
@@ -213,7 +231,7 @@ class Command(BaseCommand):
             # Create new ranking
             Ranking.objects.create(
                 season=season,
-                week=week_obj,
+                period=week_obj,
                 season_type=season_type,
                 team=team,
                 poll=poll_name,

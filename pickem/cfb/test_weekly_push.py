@@ -139,9 +139,10 @@ class WeeklyPushTests(TestCase):
             discover_events()
             deliver_pending_pushes()
         final, recap = [json.loads(call.kwargs["data"]) for call in send.call_args_list]
+        pool = self.league.get_default_pool()
         self.assertEqual(final["title"], "Home pick won · 1st this week")
         self.assertEqual(final["body"], "Final · Away 14 – Home 21\nSpartans · Week 2 · 1–0 · 2 pts")
-        self.assertEqual(final["url"], f"/standings/?league_id={self.league.pk}&week={self.week.pk}")
+        self.assertEqual(final["url"], f"/standings/?league_id={self.league.pk}&pool_id={pool.pk}&week={self.week.pk}")
         self.assertEqual(recap["body"], "1–0–0, 2 points. Week rank #1. Season rank #2.")
 
     @patch("cfb.services.weekly_push.webpush")
@@ -250,9 +251,10 @@ class WeeklyPushTests(TestCase):
         send.side_effect = None
         deliver_pending_pushes()
         payload = json.loads(send.call_args.kwargs["data"])
+        pool = self.league.get_default_pool()
         self.assertIn("Week 2", payload["title"])
         self.assertIn("Spartans", payload["body"])
-        self.assertEqual(payload["url"], f"/picks/?league_id={self.league.pk}")
+        self.assertEqual(payload["url"], f"/picks/?league_id={self.league.pk}&pool_id={pool.pk}")
         self.assertFalse(WeeklyPickPush.objects.exists())
         WeeklyPickPush.objects.create(league=self.league, week=self.week, subscription=PushSubscription.objects.get())
         send.side_effect = WebPushException("expired", response=Mock(status_code=410))
