@@ -184,7 +184,8 @@ class WeeklyPushTests(TestCase):
         self.assertEqual(latest["title"], "Home pick pushed · Tied for 1st this week")
         self.assertEqual(latest["body"], "Final · Away 7 – Home 14\nSpartans · Week 2 · 1–0–1 · 3 pts")
         self.assertEqual(payloads[self.endpoint + "-owner"]["title"], "No pick · 3rd this week")
-        self.assertEqual(latest["tag"], f"finals-{self.league.pk}-{self.week.pk}")
+        pool = self.league.get_default_pool()
+        self.assertEqual(latest["tag"], f"finals-{pool.pk}-{self.week.pk}")
         self.assertEqual(member["tag"], latest["tag"])
         self.assertGreater(latest["version"], member["version"])
 
@@ -282,7 +283,8 @@ class WeeklyPushTests(TestCase):
         self.assertTrue(request.headers["Authorization"].startswith("vapid "))
         self.assertEqual(request.headers["Content-Encoding"], "aes128gcm")
         payload = json.loads(http_ece.decrypt(request.body, private_key=device_key, auth_secret=bytes(range(16))))
-        self.assertEqual(payload["tag"], f"picks-{self.league.pk}-{self.week.pk}")
+        pool = self.league.get_default_pool()
+        self.assertEqual(payload["tag"], f"picks-{pool.pk}-{self.week.pk}")
         self.assertFalse(WeeklyPickPush.objects.exists())
 
     @patch("cfb.services.weekly_push.webpush")
