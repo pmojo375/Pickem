@@ -84,6 +84,20 @@
                         You can add more sports and pools (Pick'em, Bracket Challenge, Survivor) to this league anytime from the league page.
                     </p>
                 </div>
+                <script>
+                (function() {
+                    var typeSel = document.getElementById('create-league-pool-type');
+                    var sportSel = document.getElementById('create-league-sport');
+                    if (!typeSel || !sportSel) return;
+                    typeSel.addEventListener('change', function() {
+                        var opt = typeSel.options[typeSel.selectedIndex];
+                        var allowed = (opt.getAttribute('data-sports') || '').split(',').filter(Boolean);
+                        if (allowed.length && allowed.indexOf(sportSel.value) === -1) {
+                            sportSel.value = allowed[0];
+                        }
+                    });
+                })();
+                </script>
                 {% endif %}
 
                 <div class="form-control mb-4">

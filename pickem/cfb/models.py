@@ -1780,12 +1780,31 @@ class BracketPick(models.Model):
 
 
 class SurvivorRules(models.Model):
-    """Per-pool, per-season configuration for a March Madness Daily Survivor pool."""
+    """Per-pool, per-season configuration for a Survivor pool (March Madness daily or multi-sport regular season)."""
+
+    SLATE_MODE_TOURNAMENT_DAILY = "tournament_daily"
+    SLATE_MODE_PERIOD = "period"
+    SLATE_MODE_MULTI_DAY = "multi_day"
+    SLATE_MODE_CHOICES = [
+        (SLATE_MODE_TOURNAMENT_DAILY, "Tournament Daily (March Madness)"),
+        (SLATE_MODE_PERIOD, "Per Period / Week (Regular Season)"),
+        (SLATE_MODE_MULTI_DAY, "Custom Multi-Day Window (Regular Season)"),
+    ]
 
     pool = models.ForeignKey(Pool, on_delete=models.CASCADE, related_name="survivor_rules")
     league = models.ForeignKey(League, on_delete=models.CASCADE, related_name="survivor_rules")
     season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="survivor_rules")
 
+    slate_mode = models.CharField(
+        max_length=24,
+        choices=SLATE_MODE_CHOICES,
+        default=SLATE_MODE_TOURNAMENT_DAILY,
+        help_text="How survivor slates are grouped: daily March Madness tournament, weekly/period, or custom multi-day windows.",
+    )
+    slate_span_days = models.PositiveSmallIntegerField(
+        default=1,
+        help_text="Number of days per slate when slate_mode is Custom Multi-Day Window (e.g. 3 for 3-day slates).",
+    )
     max_entries_per_user = models.PositiveSmallIntegerField(default=1)
     strikes_allowed = models.PositiveSmallIntegerField(
         default=1,
@@ -1793,19 +1812,19 @@ class SurvivorRules(models.Model):
     )
     picks_per_day = models.PositiveSmallIntegerField(
         default=1,
-        help_text="Standard number of teams required each tournament day.",
+        help_text="Standard number of teams required each slate/day.",
     )
     allow_elite_8_same_day_combo = models.BooleanField(
         default=True,
-        help_text="Allow picking 2 teams on Elite 8 Day 1 to cover both Elite 8 days (since games are split 2 per day).",
+        help_text="Allow picking 2 teams on Elite 8 Day 1 to cover both Elite 8 days (March Madness daily mode).",
     )
     include_first_four = models.BooleanField(
         default=False,
-        help_text="Require picks during First Four play-in days.",
+        help_text="Require picks during First Four play-in days (March Madness daily mode).",
     )
     prevent_team_reuse = models.BooleanField(
         default=True,
-        help_text="Once a team is picked in an entry, it cannot be picked again for the rest of the tournament.",
+        help_text="Once a team is picked in an entry, it cannot be picked again for the rest of the season/tournament.",
     )
     against_the_spread_enabled = models.BooleanField(
         default=False,
@@ -1817,11 +1836,11 @@ class SurvivorRules(models.Model):
     )
     require_pick_before_day_start = models.BooleanField(
         default=False,
-        help_text="Lock all picks for a day at the day's first tipoff (otherwise each game locks at its own tipoff).",
+        help_text="Lock all picks for a slate at the slate's first kickoff/tipoff (otherwise each game locks individually).",
     )
     auto_eliminate_missed_day = models.BooleanField(
         default=True,
-        help_text="Count a missed day with no valid pick as a strike once all games on that day have started.",
+        help_text="Count a missed slate with no valid pick as a strike once all games on that slate have started.",
     )
 
     entry_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
@@ -1835,6 +1854,14 @@ class SurvivorRules(models.Model):
         verbose_name = "Survivor Rules"
         verbose_name_plural = "Survivor Rules"
 
+    @property
+    def target_slate_kind(self) -> str:
+        if self.slate_mode == self.SLATE_MODE_PERIOD:
+            return SurvivorDay.SLATE_KIND_PERIOD
+        if self.slate_mode == self.SLATE_MODE_MULTI_DAY:
+            return SurvivorDay.SLATE_KIND_MULTI_DAY
+        return SurvivorDay.SLATE_KIND_TOURNAMENT_DAY
+
     def save(self, *args, **kwargs):
         sport = self.season.sport if self.season_id else None
         _sync_pool_and_league(self, sport=sport)
@@ -1845,11 +1872,40 @@ class SurvivorRules(models.Model):
 
 
 class SurvivorDay(models.Model):
-    """One play date in a season's March Madness tournament (e.g. R64 Day 1, Elite 8 Day 1)."""
+    """
+    A Survivor slate window in a Season:
+    - March Madness daily tournament play date ('tournament_day')
+    - Regular-season weekly/round Period ('period')
+    - Custom multi-day window e.g. 3-day slate ('multi_day')
+    """
+
+    SLATE_KIND_TOURNAMENT_DAY = "tournament_day"
+    SLATE_KIND_PERIOD = "period"
+    SLATE_KIND_MULTI_DAY = "multi_day"
+    SLATE_KIND_CHOICES = [
+        (SLATE_KIND_TOURNAMENT_DAY, "Tournament Day"),
+        (SLATE_KIND_PERIOD, "Period / Week"),
+        (SLATE_KIND_MULTI_DAY, "Multi-Day Window"),
+    ]
 
     season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="survivor_days")
+    slate_kind = models.CharField(
+        max_length=20,
+        choices=SLATE_KIND_CHOICES,
+        default=SLATE_KIND_TOURNAMENT_DAY,
+    )
+    period = models.ForeignKey(
+        Period,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="survivor_slates",
+        help_text="Linked Period when slate_kind is 'period'.",
+    )
     day_number = models.PositiveSmallIntegerField(default=1)
-    play_date = models.DateField()
+    play_date = models.DateField(help_text="Start date (ET) of this survivor slate.")
+    start_at = models.DateTimeField(null=True, blank=True)
+    end_at = models.DateTimeField(null=True, blank=True)
     name = models.CharField(max_length=80)
     tournament_round = models.CharField(max_length=64, blank=True, default="")
     is_first_four = models.BooleanField(default=False)
@@ -1858,14 +1914,18 @@ class SurvivorDay(models.Model):
     first_tipoff = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        unique_together = ("season", "play_date")
+        unique_together = ("season", "slate_kind", "play_date")
         ordering = ["play_date", "day_number"]
         indexes = [
-            models.Index(fields=["season", "play_date"]),
+            models.Index(fields=["season", "slate_kind", "play_date"]),
         ]
 
     def __str__(self) -> str:
         return f"{self.season.year} {self.name} ({self.play_date})"
+
+
+# Semantic alias for multi-sport regular-season & tournament slates
+SurvivorSlate = SurvivorDay
 
 
 class SurvivorEntry(models.Model):

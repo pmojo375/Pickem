@@ -50,15 +50,15 @@
     <div class="card bg-base-100 shadow-xl mb-6">
         <div class="card-body flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-                <h2 class="card-title text-xl"><i class="fas fa-calendar-days text-secondary mr-1"></i>Tournament Play Days ({{ active_season.year }})</h2>
+                <h2 class="card-title text-xl"><i class="fas fa-calendar-days text-secondary mr-1"></i>Survivor Slates ({{ active_season.year }})</h2>
                 <p class="text-sm text-base-content/70">
-                    {{ days|length }} active tournament day{{ days|length|pluralize }} · {{ entries_count }} survivor entr{{ entries_count|pluralize:"y,ies" }}.
+                    Mode: <strong>{{ rules.get_slate_mode_display }}</strong>{% if rules.slate_mode == 'multi_day' %} ({{ rules.slate_span_days }}-day windows){% endif %} · {{ days|length }} active slate{{ days|length|pluralize }} · {{ entries_count }} survivor entr{{ entries_count|pluralize:"y,ies" }}.
                 </p>
             </div>
             <form method="post" action="{% url 'survivor_sync_days' current_pool.id %}">
                 {% csrf_token %}
                 <button type="submit" class="btn btn-secondary">
-                    <i class="fas fa-sync mr-2"></i>Sync Tournament Days &amp; Re-Grade
+                    <i class="fas fa-sync mr-2"></i>Sync Slates &amp; Re-Grade
                 </button>
             </form>
         </div>
@@ -69,6 +69,23 @@
         <div class="card-body space-y-6">
             {% csrf_token %}
 
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Slate Schedule Mode</span></label>
+                    <select name="slate_mode" id="survivor-slate-mode" class="select select-bordered select-sm">
+                        <option value="tournament_daily" {% if rules.slate_mode == 'tournament_daily' %}selected{% endif %}>Tournament Daily (March Madness)</option>
+                        <option value="period" {% if rules.slate_mode == 'period' %}selected{% endif %}>Per Period / Week (Regular Season)</option>
+                        <option value="multi_day" {% if rules.slate_mode == 'multi_day' %}selected{% endif %}>Custom Multi-Day Window (Regular Season)</option>
+                    </select>
+                    <span class="label-text-alt text-base-content/60 mt-1">Choose March Madness daily slates, weekly/period slates, or N-day windows (e.g. 3-day slates).</span>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Multi-Day Window Span (Days)</span></label>
+                    <input type="number" name="slate_span_days" min="1" max="14" value="{{ rules.slate_span_days }}" class="input input-bordered input-sm" />
+                    <span class="label-text-alt text-base-content/60 mt-1">Used when Schedule Mode is Custom Multi-Day Window (e.g. 3 for 3-day slates).</span>
+                </div>
+            </div>
+
             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div class="form-control">
                     <label class="label py-1"><span class="label-text text-xs font-semibold">Strikes Allowed Before Elimination</span></label>
@@ -76,7 +93,7 @@
                     <span class="label-text-alt text-base-content/60 mt-1">1 = classic single elimination</span>
                 </div>
                 <div class="form-control">
-                    <label class="label py-1"><span class="label-text text-xs font-semibold">Picks Required Per Day</span></label>
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Picks Required Per Slate</span></label>
                     <input type="number" name="picks_per_day" min="1" max="4" value="{{ rules.picks_per_day }}" class="input input-bordered input-sm" />
                 </div>
                 <div class="form-control">

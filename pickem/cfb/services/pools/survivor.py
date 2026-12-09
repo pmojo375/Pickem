@@ -1,21 +1,22 @@
 """
-March Madness Daily Survivor pool engine.
+Multi-sport Survivor pool engine (March Madness Daily Tournament + Regular-Season
+Weekly/Period + Custom Multi-Day Windows).
 
-Rules modeled specifically for March Madness:
-- One team per tournament day (default) without repeating any team across an entry.
-- Optional Elite 8 same-day 2-team combo: on Elite 8 Day 1, a player may pick 2 teams
-  (from 2 different games) to cover BOTH Elite 8 Day 1 and Elite 8 Day 2 (since the
-  4 Elite 8 games are split 2 per day). Both teams must win to advance through both days.
-- Configurable strikes/lives, ATS grading (with force_hooks & straight-up fallback),
-  First Four inclusion, pick lock behavior, missed-day auto-elimination, and max entries.
+Supported slate modes (SurvivorRules.slate_mode):
+- 'tournament_daily' (default for CBB): One team per March Madness play date without
+  repeating teams, with the optional Elite 8 same-day 2-team combo (pick 2 teams on
+  Elite 8 Day 1 from 2 different games to cover both Elite 8 days).
+- 'period' (default for CFB & other regular-season sports): One (or N) team(s) per
+  schedule Period (e.g. Week 1..15) without repeating teams.
+- 'multi_day': Groups games into N-day windows (e.g. 3-day CBB regular-season slates).
 """
 from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
@@ -23,6 +24,7 @@ from django.utils import timezone
 
 from cfb.models import (
     Game,
+    Period,
     Pool,
     Season,
     SurvivorDay,
@@ -42,10 +44,20 @@ class SurvivorValidationError(ValueError):
 
 
 def get_or_create_survivor_rules(pool: Pool, season: Season) -> SurvivorRules:
+    is_cbb = pool.sport.slug == "cbb"
+    defaults = {
+        "league": pool.league,
+        "slate_mode": (
+            SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY
+            if is_cbb
+            else SurvivorRules.SLATE_MODE_PERIOD
+        ),
+        "allow_elite_8_same_day_combo": is_cbb,
+    }
     rules, _ = SurvivorRules.objects.get_or_create(
         pool=pool,
         season=season,
-        defaults={"league": pool.league},
+        defaults=defaults,
     )
     return rules
 
@@ -63,12 +75,34 @@ def _primary_round_label(games: List[Game]) -> str:
     return max(counts.items(), key=lambda kv: kv[1])[0]
 
 
+def _day_bounds_et(play_date: date, span_days: int = 1):
+    end_date = play_date + timedelta(days=max(1, span_days) - 1)
+    start_at = datetime.combine(play_date, time.min, tzinfo=EASTERN_TZ)
+    end_at = datetime.combine(end_date, time.max, tzinfo=EASTERN_TZ)
+    return start_at, end_at
+
+
 @transaction.atomic
-def build_or_sync_survivor_days(season: Season) -> int:
+def build_or_sync_survivor_days(
+    season: Season,
+    *,
+    slate_mode: str = SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY,
+    slate_span_days: int = 1,
+) -> int:
     """
-    Build or refresh SurvivorDay rows from NCAA Tournament games in `season`,
-    grouped by US Eastern play date. Automatically tags First Four and Elite 8 Day 1 / Day 2.
+    Build or refresh SurvivorDay (slate) rows for `season` based on `slate_mode`:
+    - 'tournament_daily': NCAA Tournament games grouped by Eastern play date
+    - 'period': Regular-season / postseason Period records (e.g. CFB Weeks 1..15)
+    - 'multi_day': Regular-season games chunked into `slate_span_days`-day windows
     """
+    if slate_mode == SurvivorRules.SLATE_MODE_PERIOD:
+        return _sync_period_slates(season)
+    if slate_mode == SurvivorRules.SLATE_MODE_MULTI_DAY:
+        return _sync_multi_day_slates(season, span_days=max(1, int(slate_span_days or 1)))
+    return _sync_tournament_daily_slates(season)
+
+
+def _sync_tournament_daily_slates(season: Season) -> int:
     games = list(
         Game.objects.filter(season=season, tournament__iexact="NCAA")
         .select_related("period")
@@ -84,7 +118,6 @@ def build_or_sync_survivor_days(season: Season) -> int:
 
     sorted_dates = sorted(games_by_date.keys())
 
-    # Track how many days each round spans so names read e.g. "Round of 64 — Day 1 (Thu)"
     round_dates: Dict[str, List[date]] = defaultdict(list)
     date_round: Dict[date, str] = {}
     for d in sorted_dates:
@@ -111,13 +144,18 @@ def build_or_sync_survivor_days(season: Season) -> int:
         is_e8_day_1 = is_elite_8 and day_in_round == 1 and len(r_days) >= 2
         is_e8_day_2 = is_elite_8 and day_in_round == 2
 
+        start_at, end_at = _day_bounds_et(play_date, 1)
         first_tipoff = min(g.kickoff for g in day_games)
 
         SurvivorDay.objects.update_or_create(
             season=season,
+            slate_kind=SurvivorDay.SLATE_KIND_TOURNAMENT_DAY,
             play_date=play_date,
             defaults={
+                "period": None,
                 "day_number": idx,
+                "start_at": start_at,
+                "end_at": end_at,
                 "name": name,
                 "tournament_round": r_label,
                 "is_first_four": is_first_four,
@@ -131,22 +169,142 @@ def build_or_sync_survivor_days(season: Season) -> int:
     return synced
 
 
+def _sync_period_slates(season: Season) -> int:
+    periods = list(Period.objects.filter(season=season).order_by("start_at", "number"))
+    if not periods:
+        return 0
+
+    synced = 0
+    for idx, p in enumerate(periods, start=1):
+        p_games = Game.objects.filter(season=season, period=p).order_by("kickoff")
+        first_game = p_games.first()
+        play_date = timezone.localtime(p.start_at, EASTERN_TZ).date()
+        SurvivorDay.objects.update_or_create(
+            season=season,
+            slate_kind=SurvivorDay.SLATE_KIND_PERIOD,
+            play_date=play_date,
+            defaults={
+                "period": p,
+                "day_number": idx,
+                "start_at": p.start_at,
+                "end_at": p.end_at,
+                "name": p.display_name,
+                "tournament_round": p.display_name,
+                "is_first_four": False,
+                "is_elite_8_day_1": False,
+                "is_elite_8_day_2": False,
+                "first_tipoff": first_game.kickoff if first_game else p.start_at,
+            },
+        )
+        synced += 1
+    return synced
+
+
+def _sync_multi_day_slates(season: Season, *, span_days: int = 3) -> int:
+    span = max(1, span_days)
+    games = list(
+        Game.objects.filter(season=season)
+        .exclude(tournament__iexact="NCAA")
+        .order_by("kickoff", "id")
+    )
+    if not games:
+        games = list(Game.objects.filter(season=season).order_by("kickoff", "id"))
+    if not games:
+        return 0
+
+    first_date = timezone.localtime(games[0].kickoff, EASTERN_TZ).date()
+    buckets: Dict[date, List[Game]] = defaultdict(list)
+    for g in games:
+        g_date = timezone.localtime(g.kickoff, EASTERN_TZ).date()
+        offset = (g_date - first_date).days
+        window_start = first_date + timedelta(days=(offset // span) * span)
+        buckets[window_start].append(g)
+
+    # Remove stale multi_day slates that don't have picks when span changes
+    valid_dates = set(buckets.keys())
+    SurvivorDay.objects.filter(
+        season=season,
+        slate_kind=SurvivorDay.SLATE_KIND_MULTI_DAY,
+    ).exclude(play_date__in=valid_dates).filter(picks__isnull=True).delete()
+
+    synced = 0
+    for idx, window_start in enumerate(sorted(buckets.keys()), start=1):
+        w_games = buckets[window_start]
+        window_end = window_start + timedelta(days=span - 1)
+        start_at, end_at = _day_bounds_et(window_start, span)
+        label = (
+            f"Slate {idx} ({window_start.strftime('%b %d')})"
+            if span == 1
+            else f"Slate {idx} ({window_start.strftime('%b %d')}–{window_end.strftime('%b %d')})"
+        )
+        SurvivorDay.objects.update_or_create(
+            season=season,
+            slate_kind=SurvivorDay.SLATE_KIND_MULTI_DAY,
+            play_date=window_start,
+            defaults={
+                "period": None,
+                "day_number": idx,
+                "start_at": start_at,
+                "end_at": end_at,
+                "name": label,
+                "tournament_round": label,
+                "is_first_four": False,
+                "is_elite_8_day_1": False,
+                "is_elite_8_day_2": False,
+                "first_tipoff": min(g.kickoff for g in w_games),
+            },
+        )
+        synced += 1
+
+    return synced
+
+
 def get_active_survivor_days(rules: SurvivorRules) -> List[SurvivorDay]:
-    qs = SurvivorDay.objects.filter(season=rules.season).order_by("play_date", "day_number")
-    if not rules.include_first_four:
+    qs = SurvivorDay.objects.filter(
+        season=rules.season,
+        slate_kind=rules.target_slate_kind,
+    ).order_by("play_date", "day_number")
+    if rules.slate_mode == SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY and not rules.include_first_four:
         qs = qs.filter(is_first_four=False)
     return list(qs)
 
 
+def is_game_in_survivor_day(game: Game, day: SurvivorDay) -> bool:
+    if game.season_id != day.season_id:
+        return False
+    if day.slate_kind == SurvivorDay.SLATE_KIND_PERIOD:
+        if day.period_id and game.period_id == day.period_id:
+            return True
+        if day.start_at and day.end_at:
+            return day.start_at <= game.kickoff <= day.end_at
+        return False
+    if day.slate_kind == SurvivorDay.SLATE_KIND_MULTI_DAY:
+        if day.start_at and day.end_at:
+            return day.start_at <= game.kickoff <= day.end_at
+        return timezone.localtime(game.kickoff, EASTERN_TZ).date() == day.play_date
+    # Tournament daily
+    if (game.tournament or "").strip().lower() != "ncaa":
+        return False
+    return timezone.localtime(game.kickoff, EASTERN_TZ).date() == day.play_date
+
+
 def get_games_for_survivor_day(day: SurvivorDay) -> List[Game]:
-    games = (
-        Game.objects.filter(season=day.season, tournament__iexact="NCAA")
-        .select_related("home_team", "away_team")
-        .order_by("kickoff", "id")
-    )
-    return [
-        g for g in games if timezone.localtime(g.kickoff, EASTERN_TZ).date() == day.play_date
-    ]
+    base_qs = Game.objects.filter(season=day.season).select_related("home_team", "away_team").order_by("kickoff", "id")
+    if day.slate_kind == SurvivorDay.SLATE_KIND_PERIOD:
+        if day.period_id:
+            by_period = list(base_qs.filter(period_id=day.period_id))
+            if by_period:
+                return by_period
+        if day.start_at and day.end_at:
+            return list(base_qs.filter(kickoff__range=(day.start_at, day.end_at)))
+        return []
+    if day.slate_kind == SurvivorDay.SLATE_KIND_MULTI_DAY:
+        if day.start_at and day.end_at:
+            return list(base_qs.filter(kickoff__range=(day.start_at, day.end_at)))
+        return [g for g in base_qs if timezone.localtime(g.kickoff, EASTERN_TZ).date() == day.play_date]
+    # Tournament daily
+    tourney_games = base_qs.filter(tournament__iexact="NCAA")
+    return [g for g in tourney_games if timezone.localtime(g.kickoff, EASTERN_TZ).date() == day.play_date]
 
 
 def get_pick_lock_time(rules: SurvivorRules, day: SurvivorDay, game: Game):
@@ -163,11 +321,12 @@ def is_pick_locked(rules: SurvivorRules, day: SurvivorDay, game: Game, now=None)
 
 def is_day_covered_by_elite_8_combo(entry: SurvivorEntry, day: SurvivorDay) -> bool:
     """True when `day` is Elite 8 Day 2 and `entry` already covered it via a 2-team Day 1 pick."""
-    if not day.is_elite_8_day_2:
+    if day.slate_kind != SurvivorDay.SLATE_KIND_TOURNAMENT_DAY or not day.is_elite_8_day_2:
         return False
     return SurvivorPick.objects.filter(
         entry=entry,
         day__season=day.season,
+        day__slate_kind=SurvivorDay.SLATE_KIND_TOURNAMENT_DAY,
         day__is_elite_8_day_1=True,
         covers_next_day=True,
     ).exists()
@@ -241,11 +400,14 @@ def submit_survivor_pick(
     if not entry.is_alive:
         raise SurvivorValidationError("This survivor entry has already been eliminated.")
 
+    if day.slate_kind != rules.target_slate_kind:
+        raise SurvivorValidationError("Selected slate does not match this survivor pool's schedule mode.")
+
     if day.is_first_four and not rules.include_first_four:
         raise SurvivorValidationError("First Four days are not active in this survivor pool.")
 
-    if timezone.localtime(game.kickoff, EASTERN_TZ).date() != day.play_date:
-        raise SurvivorValidationError("Selected game is not scheduled on this tournament day.")
+    if not is_game_in_survivor_day(game, day):
+        raise SurvivorValidationError("Selected game is not scheduled in this survivor slate.")
 
     if picked_team.pk not in (game.home_team_id, game.away_team_id):
         raise SurvivorValidationError("Selected team is not playing in this game.")
@@ -259,14 +421,18 @@ def submit_survivor_pick(
         )
 
     if covers_next_day:
-        if not (day.is_elite_8_day_1 and rules.allow_elite_8_same_day_combo):
+        if not (
+            day.slate_kind == SurvivorDay.SLATE_KIND_TOURNAMENT_DAY
+            and day.is_elite_8_day_1
+            and rules.allow_elite_8_same_day_combo
+        ):
             raise SurvivorValidationError(
                 "2-team same-day combo picks are only allowed on Elite 8 Day 1 when enabled in pool rules."
             )
-        # Ensure user doesn't already have an Elite 8 Day 2 pick locked or entered
         e8_day_2_picks = SurvivorPick.objects.filter(
             entry=entry,
             day__season=day.season,
+            day__slate_kind=SurvivorDay.SLATE_KIND_TOURNAMENT_DAY,
             day__is_elite_8_day_2=True,
         )
         if e8_day_2_picks.exists():
@@ -274,7 +440,6 @@ def submit_survivor_pick(
                 "Remove your Elite 8 Day 2 pick first before using the 2-team Day 1 combo."
             )
 
-    # Check team reuse across other days (and other slot on same day)
     if rules.prevent_team_reuse:
         other_day_used = get_used_team_ids(entry, exclude_day=day)
         if picked_team.pk in other_day_used:
@@ -289,7 +454,6 @@ def submit_survivor_pick(
     picked_seed = game.home_seed if picked_team.pk == game.home_team_id else game.away_seed
 
     if covers_next_day:
-        # Must not duplicate the primary Day 1 pick's team or game
         primary_picks = [p for p in existing_day_picks if not p.covers_next_day]
         if not primary_picks:
             raise SurvivorValidationError(
@@ -324,7 +488,6 @@ def submit_survivor_pick(
                 covers_next_day=True,
             )
     else:
-        # Standard pick slot for the day
         existing_std = [p for p in existing_day_picks if not p.covers_next_day]
         combo_pick = next((p for p in existing_day_picks if p.covers_next_day), None)
         if combo_pick and combo_pick.game_id == game.pk:
@@ -337,7 +500,7 @@ def submit_survivor_pick(
             if current.picked_team_id == picked_team.pk and current.game_id == game.pk:
                 return current
             if is_pick_locked(rules, day, current.game, now=now):
-                raise SurvivorValidationError("Your pick for this day is already locked.")
+                raise SurvivorValidationError("Your pick for this slate is already locked.")
             current.game = game
             current.picked_team = picked_team
             current.picked_seed = picked_seed
@@ -347,10 +510,9 @@ def submit_survivor_pick(
             if any(p.game_id == game.pk for p in existing_std):
                 raise SurvivorValidationError("You already picked a team in this game.")
             if len(existing_std) >= rules.picks_per_day:
-                # Replace the latest unlocked standard pick
                 unlocked = [p for p in existing_std if not is_pick_locked(rules, day, p.game, now=now)]
                 if not unlocked:
-                    raise SurvivorValidationError("All picks for this day are already locked.")
+                    raise SurvivorValidationError("All picks for this slate are already locked.")
                 target = unlocked[-1]
                 target.game = game
                 target.picked_team = picked_team
@@ -379,8 +541,7 @@ def remove_survivor_pick(entry: SurvivorEntry, pick_id: int, *, now=None) -> Non
     if not pick:
         raise SurvivorValidationError("Pick not found.")
     if is_pick_locked(rules, pick.day, pick.game, now=now):
-        raise SurvivorValidationError("Cannot remove a pick after tipoff.")
-    # If removing the primary Elite 8 Day 1 pick, also drop any combo pick if unlocked
+        raise SurvivorValidationError("Cannot remove a pick after kickoff/tipoff.")
     if not pick.covers_next_day and pick.day.is_elite_8_day_1:
         combo = SurvivorPick.objects.select_related("game").filter(
             entry=entry, day=pick.day, covers_next_day=True
@@ -396,13 +557,12 @@ def remove_survivor_pick(entry: SurvivorEntry, pick_id: int, *, now=None) -> Non
 def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int:
     """
     Recompute pick outcomes, strikes, survival, and leaderboard ranks for all entries
-    in a March Madness Survivor pool.
+    in a Survivor pool (works across tournament daily, period/weekly, and multi-day modes).
     """
     now = now or timezone.now()
     rules = get_or_create_survivor_rules(pool, season)
     days = get_active_survivor_days(rules)
 
-    # Pre-fetch games per day to detect missed days
     day_all_started: Dict[int, bool] = {}
     for d in days:
         d_games = get_games_for_survivor_day(d)
@@ -458,14 +618,12 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
             combo_picks = [p for p in d_picks if p.covers_next_day]
 
             if d.is_elite_8_day_2 and elite_8_day_2_covered_by_combo:
-                # Satisfied by Day 1 2-team combo!
                 if elite_8_combo_survived:
                     days_survived += 1
                 continue
 
             if d.is_elite_8_day_1 and combo_picks and rules.allow_elite_8_same_day_combo:
                 elite_8_day_2_covered_by_combo = True
-                # Both Day 1 picks count for the 2-day Elite 8 span
                 all_picks = std_picks + combo_picks
                 losses = sum(1 for p in all_picks if p.is_correct is False)
                 if losses:
@@ -473,7 +631,6 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
                     if strikes >= rules.strikes_allowed:
                         eliminated_on_day = d
                         continue
-                # Both picks must be finalized (non-loss) to credit both days survived
                 if len(all_picks) >= 2 and all(p.game.is_final and p.is_correct is not False for p in all_picks):
                     days_survived += 1
                     elite_8_combo_survived = True
@@ -483,7 +640,6 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
                         eliminated_on_day = d
                 continue
 
-            # Standard day grading
             losses = sum(1 for p in std_picks if p.is_correct is False)
             if losses:
                 strikes += losses
@@ -531,10 +687,8 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
 
 
 def handle_game_finalized_for_survivor(game: Game) -> None:
-    """Sync SurvivorDays and re-grade all Survivor pools when an NCAA tournament game ends."""
+    """Sync slates as needed and re-grade all Survivor pools for the finalized game's sport/season."""
     if not game.season_id:
-        return
-    if (game.tournament or "").strip().lower() != "ncaa":
         return
     survivor_pools = list(
         Pool.objects.filter(
@@ -544,6 +698,9 @@ def handle_game_finalized_for_survivor(game: Game) -> None:
     )
     if not survivor_pools:
         return
-    build_or_sync_survivor_days(game.season)
+
+    if (game.tournament or "").strip().lower() == "ncaa":
+        build_or_sync_survivor_days(game.season, slate_mode=SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY)
+
     for pool in survivor_pools:
         grade_and_rank_survivor_pool(pool, game.season)

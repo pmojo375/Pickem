@@ -951,7 +951,12 @@ def build_bracket_display_context(
                 "name": name,
                 "prefix": prefix,
                 "rounds": [
-                    {"number": r, "label": BracketSlot.ROUND_LABELS[r], "slots": regions[name][r]}
+                    {
+                        "number": r,
+                        "label": BracketSlot.ROUND_LABELS[r],
+                        "points": rules.points_for_round(r) if rules else 0,
+                        "slots": regions[name][r],
+                    }
                     for r in (1, 2, 3, 4)
                 ],
             }

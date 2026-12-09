@@ -827,4 +827,4 @@ class MultiSportMigrationBackfillTests(TransactionTestCase):
         finally:
             executor = MigrationExecutor(connection)
             executor.loader.build_graph()
-            executor.migrate(self.migrate_to)
+            executor.migrate(executor.loader.graph.leaf_nodes())

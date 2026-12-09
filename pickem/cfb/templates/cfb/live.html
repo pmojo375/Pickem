@@ -1009,7 +1009,7 @@
     // Initialize the updater
     try {
         const updater = new LiveScoreUpdater({
-        apiEndpoint: '/api/games/',
+        apiEndpoint: '/api/games/{% if current_pool %}?sport={{ current_pool.sport.slug }}{% endif %}',
         
         // Polling intervals (milliseconds)
         livePollInterval: 5000,     // 5 seconds when games are live

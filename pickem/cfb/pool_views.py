@@ -628,8 +628,12 @@ def render_survivor_picks(request, league: League, user_leagues, pool: Pool, lea
 
     rules = get_or_create_survivor_rules(pool, season)
     days = get_active_survivor_days(rules)
-    if not days and Game.objects.filter(season=season, tournament__iexact="NCAA").exists():
-        build_or_sync_survivor_days(season)
+    if not days:
+        build_or_sync_survivor_days(
+            season,
+            slate_mode=rules.slate_mode,
+            slate_span_days=rules.slate_span_days,
+        )
         days = get_active_survivor_days(rules)
 
     can_manage = _can_manage_pool(request.user, pool)
@@ -917,7 +921,16 @@ def render_survivor_standings(request, league: League, user_leagues, pool: Pool,
 def render_survivor_settings(request, league: League, manageable_leagues, pool: Pool, league_pools, season: Optional[Season]):
     rules = get_or_create_survivor_rules(pool, season) if season else None
     days = get_active_survivor_days(rules) if rules else []
-    all_days = list(SurvivorDay.objects.filter(season=season).order_by("play_date")) if season else []
+    all_days = (
+        list(
+            SurvivorDay.objects.filter(
+                season=season,
+                slate_kind=rules.target_slate_kind,
+            ).order_by("play_date")
+        )
+        if (season and rules)
+        else []
+    )
     entries_count = SurvivorEntry.objects.filter(pool=pool, season=season).count() if season else 0
 
     payout_map = {}
@@ -959,6 +972,10 @@ def survivor_save_rules_view(request, pool_id: int):
         return redirect(_pool_url("settings", pool))
 
     rules = get_or_create_survivor_rules(pool, season)
+    requested_mode = (request.POST.get("slate_mode") or rules.slate_mode).strip()
+    if requested_mode in {c[0] for c in SurvivorRules.SLATE_MODE_CHOICES}:
+        rules.slate_mode = requested_mode
+    rules.slate_span_days = _parse_int(request.POST.get("slate_span_days"), rules.slate_span_days, minimum=1, maximum=14)
     rules.max_entries_per_user = _parse_int(request.POST.get("max_entries_per_user"), rules.max_entries_per_user, minimum=1, maximum=10)
     rules.strikes_allowed = _parse_int(request.POST.get("strikes_allowed"), rules.strikes_allowed, minimum=1, maximum=5)
     rules.picks_per_day = _parse_int(request.POST.get("picks_per_day"), rules.picks_per_day, minimum=1, maximum=4)
@@ -973,6 +990,11 @@ def survivor_save_rules_view(request, pool_id: int):
     rules.payout_places = _parse_payout_places(request, rules.payout_places)
     rules.save()
 
+    build_or_sync_survivor_days(
+        season,
+        slate_mode=rules.slate_mode,
+        slate_span_days=rules.slate_span_days,
+    )
     grade_and_rank_survivor_pool(pool, season)
     messages.success(request, "Survivor rules saved and standings updated.")
     return redirect(_pool_url("settings", pool))
@@ -989,27 +1011,33 @@ def survivor_sync_days_view(request, pool_id: int):
     if not season:
         messages.error(request, "No active season.")
         return redirect(_pool_url("settings", pool))
-    count = build_or_sync_survivor_days(season)
+    rules = get_or_create_survivor_rules(pool, season)
+    count = build_or_sync_survivor_days(
+        season,
+        slate_mode=rules.slate_mode,
+        slate_span_days=rules.slate_span_days,
+    )
     graded = grade_and_rank_survivor_pool(pool, season)
     messages.success(
         request,
-        f"Synced {count} tournament day(s) and re-graded {graded} survivor entry/entries.",
+        f"Synced {count} survivor slate(s) and re-graded {graded} survivor entry/entries.",
     )
     return redirect(_pool_url("settings", pool))
 
 
 def render_tournament_live(request, league: League, user_leagues, pool: Pool, league_pools, season: Optional[Season]):
-    """Live scoreboard for Bracket Challenge and March Madness Survivor pools."""
+    """Live scoreboard for Bracket Challenge and Survivor pools (both March Madness and regular-season)."""
     games_rows = []
     if season:
-        games = list(
-            Game.objects.filter(season=season, tournament__iexact="NCAA")
-            .select_related("home_team", "away_team", "period")
-            .order_by("kickoff", "id")
-        )
-        # Highlight the user's picks from their primary bracket or survivor entry
         picked_team_by_game: Dict[int, int] = {}
+        games: List[Game] = []
+
         if pool.pool_type == Pool.POOL_TYPE_BRACKET:
+            games = list(
+                Game.objects.filter(season=season, tournament__iexact="NCAA")
+                .select_related("home_team", "away_team", "period")
+                .order_by("kickoff", "id")
+            )
             entry = (
                 BracketEntry.objects.filter(pool=pool, season=season, user=request.user)
                 .order_by("entry_number")
@@ -1020,6 +1048,19 @@ def render_tournament_live(request, league: League, user_leagues, pool: Pool, le
                     if bp.slot.game_id:
                         picked_team_by_game[bp.slot.game_id] = bp.picked_team_id
         elif pool.pool_type == Pool.POOL_TYPE_SURVIVOR:
+            rules = get_or_create_survivor_rules(pool, season)
+            if rules.slate_mode == SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY:
+                games = list(
+                    Game.objects.filter(season=season, tournament__iexact="NCAA")
+                    .select_related("home_team", "away_team", "period")
+                    .order_by("kickoff", "id")
+                )
+            else:
+                days = get_active_survivor_days(rules)
+                today_et = timezone.localtime(timezone.now(), EASTERN_TZ).date()
+                current_day = next((d for d in days if d.play_date >= today_et), days[-1] if days else None)
+                games = get_games_for_survivor_day(current_day) if current_day else []
+
             entry = (
                 SurvivorEntry.objects.filter(pool=pool, season=season, user=request.user)
                 .order_by("entry_number")
@@ -1060,4 +1101,5 @@ def render_tournament_live(request, league: League, user_leagues, pool: Pool, le
             "games_rows": games_rows,
         },
     )
+
 

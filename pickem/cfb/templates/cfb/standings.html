@@ -20,7 +20,7 @@
         <div class="flex flex-wrap items-center gap-2">
             {% if user_leagues.count > 1 %}
             <div class="form-control w-full md:w-auto">
-                <select class="select select-bordered select-primary" onchange="window.location.href='/standings/?league_id=' + this.value">
+                <select class="select select-bordered select-primary" data-league-selector onchange="window.location.href='/standings/?league_id=' + this.value">
                     {% for league in user_leagues %}
                     <option value="{{ league.id }}" {% if league.id == current_league.id %}selected{% endif %}>
                         {{ league.name }}
@@ -33,7 +33,7 @@
             {% endif %}
             {% if league_pools|length > 1 %}
             <div class="form-control w-full md:w-auto">
-                <select class="select select-bordered select-secondary" aria-label="Select pool" onchange="window.location.href='/standings/?league_id={{ current_league.id }}&pool_id=' + this.value">
+                <select class="select select-bordered select-secondary" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool" onchange="window.location.href='/standings/?league_id={{ current_league.id }}&pool_id=' + this.value">
                     {% for pool_opt in league_pools %}
                     <option value="{{ pool_opt.id }}" {% if current_pool and pool_opt.id == current_pool.id %}selected{% endif %}>
                         {{ pool_opt.display_name }}

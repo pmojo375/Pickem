@@ -14,9 +14,10 @@
                 <span>{{ current_pool.display_name }}</span>
             </h1>
             <p class="text-sm text-base-content/70 mt-1">
-                {{ current_league.name }}{% if active_season %} · {{ active_season.year }} March Madness Survivor{% endif %}
+                {{ current_league.name }}{% if active_season %} · {{ active_season.year }} {{ current_pool.sport.short_name }} Survivor{% endif %}
+                {% if rules %} · <span class="badge badge-ghost badge-sm">{{ rules.get_slate_mode_display }}</span>{% endif %}
                 {% if rules and rules.against_the_spread_enabled %} · <span class="badge badge-info badge-sm">ATS Mode</span>{% endif %}
-                {% if rules and rules.allow_elite_8_same_day_combo %} · <span class="badge badge-accent badge-sm">Elite 8 2-Team Combo Enabled</span>{% endif %}
+                {% if rules and rules.slate_mode == 'tournament_daily' and rules.allow_elite_8_same_day_combo %} · <span class="badge badge-accent badge-sm">Elite 8 2-Team Combo Enabled</span>{% endif %}
             </p>
         </div>
 

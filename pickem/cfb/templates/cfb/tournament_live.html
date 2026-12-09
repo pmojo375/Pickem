@@ -10,7 +10,7 @@
         <div>
             <h1 class="text-3xl md:text-4xl font-bold flex items-center gap-2">
                 <i class="fas {{ current_pool.sport.icon }} text-primary"></i>
-                <span>Live Tournament Scores</span>
+                <span>Live Scores</span>
             </h1>
             <p class="text-sm text-base-content/70 mt-1">
                 {{ current_league.name }} · {{ current_pool.display_name }}
@@ -42,32 +42,34 @@
     {% if not games_rows %}
     <div class="alert alert-info">
         <i class="fas fa-info-circle"></i>
-        <span>No NCAA Tournament games loaded yet for this season.</span>
+        <span>No games loaded yet for this slate.</span>
     </div>
     {% else %}
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div id="games-container" class="grid grid-cols-1 md:grid-cols-2 gap-4">
         {% for row in games_rows %}
         {% with game=row.game %}
-        <div class="card bg-base-100 shadow-lg border border-base-300" data-game-id="{{ game.id }}" data-is-football="false">
+        <div class="card bg-base-100 shadow-lg border border-base-300" data-game-id="{{ game.id }}" data-is-football="{{ current_pool.sport.is_football|yesno:'true,false' }}">
             <div class="card-body p-4">
                 <div class="flex items-center justify-between text-xs text-base-content/60 mb-2">
                     <span>
-                        {% if game.tournament_round %}{{ game.tournament_round }}{% endif %}
+                        {% if game.tournament_round %}{{ game.tournament_round }}{% elif game.period %}{{ game.period.display_name }}{% endif %}
                         {% if game.tournament_region %} · {{ game.tournament_region }}{% endif %}
                     </span>
-                    <span class="game-status-badge badge badge-sm {% if row.status == 'live' %}badge-error{% elif row.status == 'final' %}badge-ghost{% else %}badge-outline{% endif %}">
-                        {% if row.status == 'final' %}
-                            FINAL
-                        {% elif row.status == 'live' %}
-                            {{ game|game_period_display }}{% if game.clock %} {{ game.clock }}{% endif %}
-                        {% else %}
-                            {{ game.kickoff|date:"D M j, g:i A" }}
-                        {% endif %}
-                    </span>
+                    <div data-game-status>
+                        <span class="game-status-badge badge badge-sm {% if row.status == 'live' %}badge-error{% elif row.status == 'final' %}badge-ghost{% else %}badge-outline{% endif %}">
+                            {% if row.status == 'final' %}
+                                FINAL
+                            {% elif row.status == 'live' %}
+                                {{ game|game_period_display }}{% if game.clock %} {{ game.clock }}{% endif %}
+                            {% else %}
+                                {{ game.kickoff|date:"D M j, g:i A" }}
+                            {% endif %}
+                        </span>
+                    </div>
                 </div>
 
                 <!-- Away Team -->
-                <div class="flex items-center justify-between py-1.5 px-2 rounded {% if row.picked_team_id == game.away_team_id %}bg-primary/15 font-bold{% endif %}">
+                <div class="flex items-center justify-between py-1.5 px-2 rounded {% if row.picked_team_id == game.away_team_id %}bg-primary/15 font-bold{% endif %}" data-team-side="away">
                     <div class="flex items-center gap-2 min-w-0">
                         {% if game.away_seed %}<span class="badge badge-xs badge-ghost font-mono">{{ game.away_seed }}</span>{% endif %}
                         <span class="truncate">{{ game.away_team.name }}</span>
@@ -75,11 +77,11 @@
                         <span class="badge badge-primary badge-xs">Your Pick</span>
                         {% endif %}
                     </div>
-                    <span class="away-score text-lg font-mono font-bold">{{ game.away_score|default_if_none:"—" }}</span>
+                    <span class="away-score text-lg font-mono font-bold" data-score="away">{{ game.away_score|default_if_none:"—" }}</span>
                 </div>
 
                 <!-- Home Team -->
-                <div class="flex items-center justify-between py-1.5 px-2 rounded {% if row.picked_team_id == game.home_team_id %}bg-primary/15 font-bold{% endif %}">
+                <div class="flex items-center justify-between py-1.5 px-2 rounded {% if row.picked_team_id == game.home_team_id %}bg-primary/15 font-bold{% endif %}" data-team-side="home">
                     <div class="flex items-center gap-2 min-w-0">
                         {% if game.home_seed %}<span class="badge badge-xs badge-ghost font-mono">{{ game.home_seed }}</span>{% endif %}
                         <span class="truncate">{{ game.home_team.name }}</span>
@@ -87,7 +89,7 @@
                         <span class="badge badge-primary badge-xs">Your Pick</span>
                         {% endif %}
                     </div>
-                    <span class="home-score text-lg font-mono font-bold">{{ game.home_score|default_if_none:"—" }}</span>
+                    <span class="home-score text-lg font-mono font-bold" data-score="home">{{ game.home_score|default_if_none:"—" }}</span>
                 </div>
             </div>
         </div>
@@ -100,4 +102,21 @@
 
 {% block extra_js %}
 <script src="{% static 'js/live-score-updater.js' %}"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    if (typeof LiveScoreUpdater === 'undefined' || !document.getElementById('games-container')) {
+        return;
+    }
+    var updater = new LiveScoreUpdater({
+        apiEndpoint: '/api/games/{% if current_pool %}?sport={{ current_pool.sport.slug }}{% endif %}',
+        livePollInterval: 5000,
+        normalPollInterval: 30000,
+        hiddenPollInterval: 60000
+    });
+    updater.start();
+    window.addEventListener('beforeunload', function() {
+        updater.destroy();
+    });
+});
+</script>
 {% endblock %}

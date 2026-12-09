@@ -263,7 +263,7 @@
                 {% for round_data in region.rounds %}
                 <div class="bracket-col">
                     <div class="text-center font-bold text-xs uppercase tracking-wider text-primary py-1 bg-base-100 rounded">
-                        {{ round_data.label }} ({{ rules.points_round_64 }}+)
+                        {{ round_data.label }} ({{ round_data.points }} pt{{ round_data.points|pluralize }})
                     </div>
                     {% for slot in round_data.slots %}
                     <div class="bracket-slot shadow" data-slot-code="{{ slot.slot_code }}">

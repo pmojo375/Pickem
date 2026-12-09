@@ -3568,6 +3568,14 @@ def league_create_view(request):
         if pool_type not in valid_pool_types:
             pool_type = Pool.POOL_TYPE_PICKEM
 
+        from .services.pools import get_pool_type_spec
+
+        spec = get_pool_type_spec(pool_type)
+        if spec.supported_sports and sport.slug not in spec.supported_sports:
+            aligned_sport = next((s for s in available_sports if s.slug in spec.supported_sports), None)
+            if aligned_sport:
+                sport = aligned_sport
+
         try:
             league = League(
                 name=name,
@@ -3583,14 +3591,29 @@ def league_create_view(request):
                 role="owner",
             )
 
-            Pool.objects.create(
+            pool = Pool.objects.create(
                 league=league,
                 sport=sport,
                 pool_type=pool_type,
                 name=f"{sport.short_name} {dict(Pool.POOL_TYPE_CHOICES).get(pool_type, pool_type.title())}",
             )
 
-            logger.info("league_created league=%s name=%s sport=%s", league.id, league.name, sport.slug)
+            active_season = Season.get_active(sport=sport)
+            if active_season:
+                if pool_type == Pool.POOL_TYPE_BRACKET:
+                    from .services.pools.bracket import get_or_create_bracket_rules
+                    get_or_create_bracket_rules(pool, active_season)
+                elif pool_type == Pool.POOL_TYPE_SURVIVOR:
+                    from .services.pools.survivor import get_or_create_survivor_rules
+                    get_or_create_survivor_rules(pool, active_season)
+                else:
+                    LeagueRules.objects.get_or_create(
+                        pool=pool,
+                        season=active_season,
+                        defaults={"league": league},
+                    )
+
+            logger.info("league_created league=%s name=%s sport=%s pool_type=%s", league.id, league.name, sport.slug, pool_type)
             messages.success(request, f"League '{league.name}' created successfully!")
             return redirect("league_detail", league_id=league.id)
 
@@ -3669,6 +3692,13 @@ def league_detail_view(request, league_id):
     context.update(
         _league_rules_context(league, active_season, active_member_count, pool=current_pool)
     )
+    if current_pool and active_season:
+        if current_pool.pool_type == Pool.POOL_TYPE_BRACKET:
+            from .services.pools.bracket import get_or_create_bracket_rules
+            context["bracket_rules"] = get_or_create_bracket_rules(current_pool, active_season)
+        elif current_pool.pool_type == Pool.POOL_TYPE_SURVIVOR:
+            from .services.pools.survivor import get_or_create_survivor_rules
+            context["survivor_rules"] = get_or_create_survivor_rules(current_pool, active_season)
     if is_member:
         context["invite_url"] = request.build_absolute_uri(league.get_invite_path())
     return render(request, "cfb/league_detail.html", context)
@@ -3701,7 +3731,7 @@ def league_pool_create_view(request, league_id):
 
     spec = get_pool_type_spec(pool_type)
     if spec.supported_sports and sport.slug not in spec.supported_sports:
-        # Automatically align to supported sport (e.g. CBB for March Madness Bracket/Survivor)
+        # Automatically align to supported sport (e.g. CBB for March Madness Bracket)
         aligned_sport = Sport.objects.filter(slug__in=spec.supported_sports, is_active=True).first()
         if aligned_sport:
             sport = aligned_sport
@@ -3720,19 +3750,11 @@ def league_pool_create_view(request, league_id):
     active_season = Season.get_active(sport=sport)
     if active_season:
         if pool_type == Pool.POOL_TYPE_BRACKET:
-            from .models import BracketRules
-            BracketRules.objects.get_or_create(
-                pool=pool,
-                season=active_season,
-                defaults={"league": league},
-            )
+            from .services.pools.bracket import get_or_create_bracket_rules
+            get_or_create_bracket_rules(pool, active_season)
         elif pool_type == Pool.POOL_TYPE_SURVIVOR:
-            from .models import SurvivorRules
-            SurvivorRules.objects.get_or_create(
-                pool=pool,
-                season=active_season,
-                defaults={"league": league},
-            )
+            from .services.pools.survivor import get_or_create_survivor_rules
+            get_or_create_survivor_rules(pool, active_season)
         else:
             LeagueRules.objects.get_or_create(
                 pool=pool,

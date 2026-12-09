@@ -48,9 +48,9 @@ POOL_TYPE_REGISTRY: Dict[str, PoolTypeSpec] = {
     Pool.POOL_TYPE_SURVIVOR: PoolTypeSpec(
         slug=Pool.POOL_TYPE_SURVIVOR,
         name="Survivor",
-        description="Pick one team per March Madness day without repeating teams (with optional 2-team Elite 8 same-day combo).",
+        description="Pick team(s) per tournament day, week, or multi-day window without repeating teams (includes March Madness Elite 8 2-team combo).",
         icon="fa-shield-halved",
-        supported_sports=("cbb",),
+        supported_sports=(),
         uses_spreads=True,
         uses_periods=True,
         is_implemented=True,

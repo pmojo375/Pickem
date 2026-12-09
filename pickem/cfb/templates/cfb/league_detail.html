@@ -40,7 +40,7 @@
                 </div>
                 <div class="flex gap-2 flex-wrap items-center">
                     {% if can_manage_this_league %}
-                    <a href="{% url 'settings' %}?league_id={{ league.id }}" class="btn btn-primary btn-sm">
+                    <a href="{% url 'settings' %}?league_id={{ league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="btn btn-primary btn-sm">
                         <i class="fas fa-cog mr-2"></i>Rules &amp; games
                     </a>
                     {% endif %}
@@ -230,11 +230,11 @@
     </div>
     {% endif %}
 
-    {% if league_rules or payout_summary %}
+    {% if league_rules or payout_summary or bracket_rules or survivor_rules %}
     <div class="card bg-base-100 shadow-xl mb-6">
         <div class="card-body">
             <h2 class="card-title text-2xl mb-2">
-                <i class="fas fa-gavel mr-2 text-primary"></i>League rules
+                <i class="fas fa-gavel mr-2 text-primary"></i>Pool rules
                 {% if current_pool %}
                 <span class="badge badge-outline">{{ current_pool.display_name }}</span>
                 {% endif %}
@@ -242,7 +242,57 @@
                 <span class="badge badge-ghost">{{ active_season.year }}</span>
                 {% endif %}
             </h2>
+            {% if bracket_rules %}
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Points per Round</div>
+                    <div class="font-semibold">
+                        R64: {{ bracket_rules.points_round_64 }} · R32: {{ bracket_rules.points_round_32 }} · S16: {{ bracket_rules.points_sweet_16 }} · E8: {{ bracket_rules.points_elite_8 }} · F4: {{ bracket_rules.points_final_four }} · Champ: {{ bracket_rules.points_championship }}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Scoring &amp; Bonuses</div>
+                    <div class="font-semibold">
+                        {% if bracket_rules.against_the_spread_enabled %}Against the Spread{% if bracket_rules.force_hooks %} (Force Hooks){% endif %}{% else %}Straight Up{% endif %}
+                        · Upset Bonus: {{ bracket_rules.get_upset_bonus_mode_display }}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Entries &amp; Tiebreaker</div>
+                    <div class="font-semibold">
+                        Up to {{ bracket_rules.max_entries_per_user }} bracket{{ bracket_rules.max_entries_per_user|pluralize }} / member
+                        {% if bracket_rules.tiebreaker_enabled %}· Champ Total Pts Tiebreaker{% endif %}
+                        {% if bracket_rules.entry_fee > 0 %}· ${{ bracket_rules.entry_fee }} entry{% endif %}
+                    </div>
+                </div>
+            </div>
+            {% elif survivor_rules %}
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Schedule Mode</div>
+                    <div class="font-semibold">
+                        {{ survivor_rules.get_slate_mode_display }}{% if survivor_rules.slate_mode == 'multi_day' %} ({{ survivor_rules.slate_span_days }}-day windows){% endif %}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Elimination &amp; Picks</div>
+                    <div class="font-semibold">
+                        {{ survivor_rules.picks_per_day }} pick{{ survivor_rules.picks_per_day|pluralize }}/slate · {{ survivor_rules.strikes_allowed }} strike{{ survivor_rules.strikes_allowed|pluralize }} = out
+                        {% if survivor_rules.allow_elite_8_same_day_combo and survivor_rules.slate_mode == 'tournament_daily' %}· 2-Team Elite 8 Combo{% endif %}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Scoring &amp; Reuse</div>
+                    <div class="font-semibold">
+                        {% if survivor_rules.against_the_spread_enabled %}ATS{% else %}Straight Up{% endif %}
+                        · {% if survivor_rules.prevent_team_reuse %}No Repeating Teams{% else %}Team Reuse Allowed{% endif %}
+                        {% if survivor_rules.entry_fee > 0 %}· ${{ survivor_rules.entry_fee }} entry{% endif %}
+                    </div>
+                </div>
+            </div>
+            {% else %}
             {% include "cfb/includes/league_rules_readonly.html" %}
+            {% endif %}
         </div>
     </div>
     {% endif %}

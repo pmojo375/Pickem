@@ -625,3 +625,136 @@ class PoolGamesViewsAndRoutingTests(TestCase):
         s_rules = SurvivorRules.objects.get(pool=survivor_pool, season=self.season)
         self.assertEqual(s_rules.strikes_allowed, 2)
         self.assertTrue(s_rules.allow_elite_8_same_day_combo)
+
+
+class MultiSportSurvivorModesTests(TestCase):
+    """Verify multi-sport Survivor supports CFB weekly periods and 3-day multi-day windows without colliding with March Madness."""
+
+    def setUp(self):
+        self.enterContext(patch("cfb.tasks.queue_team_records_update"))
+        self.cfb = Sport.objects.get(slug="cfb")
+        self.cbb = Sport.objects.get(slug="cbb")
+        self.cfb_season = Season.objects.create(sport=self.cfb, year=2026, is_active=True)
+        self.cbb_season = Season.objects.create(sport=self.cbb, year=2026, is_active=True)
+
+        self.owner = User.objects.create_user("ms_owner", "mso@example.com", "pass12345")
+        self.league = League.objects.create(name="Multi Survivor League", created_by=self.owner)
+        LeagueMembership.objects.create(league=self.league, user=self.owner, role="owner")
+
+    def test_cfb_weekly_period_survivor_defaults_and_grading(self):
+        from cfb.models import Period
+        from cfb.services.pools.survivor import get_active_survivor_days, get_or_create_survivor_rules
+
+        now = timezone.now()
+        w1 = Period.objects.create(
+            season=self.cfb_season,
+            number=1,
+            season_type="regular",
+            start_at=now + timedelta(days=1),
+            end_at=now + timedelta(days=7),
+        )
+        w2 = Period.objects.create(
+            season=self.cfb_season,
+            number=2,
+            season_type="regular",
+            start_at=now + timedelta(days=8),
+            end_at=now + timedelta(days=14),
+        )
+        mich = Team.objects.create(season=self.cfb_season, name="Michigan", classification="fbs")
+        osu = Team.objects.create(season=self.cfb_season, name="Ohio State", classification="fbs")
+        psu = Team.objects.create(season=self.cfb_season, name="Penn State", classification="fbs")
+
+        g1 = Game.objects.create(
+            season=self.cfb_season,
+            period=w1,
+            home_team=mich,
+            away_team=osu,
+            kickoff=now + timedelta(days=3),
+        )
+        g2 = Game.objects.create(
+            season=self.cfb_season,
+            period=w2,
+            home_team=psu,
+            away_team=mich,
+            kickoff=now + timedelta(days=10),
+        )
+
+        cfb_pool = Pool.objects.create(
+            league=self.league,
+            sport=self.cfb,
+            pool_type=Pool.POOL_TYPE_SURVIVOR,
+            name="CFB Weekly Survivor",
+        )
+        rules = get_or_create_survivor_rules(cfb_pool, self.cfb_season)
+        # Non-CBB defaults to period mode with Elite 8 combo off
+        self.assertEqual(rules.slate_mode, SurvivorRules.SLATE_MODE_PERIOD)
+        self.assertFalse(rules.allow_elite_8_same_day_combo)
+
+        count = build_or_sync_survivor_days(self.cfb_season, slate_mode=rules.slate_mode)
+        self.assertEqual(count, 2)
+        slates = get_active_survivor_days(rules)
+        self.assertEqual(len(slates), 2)
+        self.assertEqual(slates[0].period, w1)
+
+        entry = SurvivorEntry.objects.create(pool=cfb_pool, league=self.league, season=self.cfb_season, user=self.owner)
+        submit_survivor_pick(entry, slates[0], g1, mich)
+
+        # Cannot reuse Michigan in Week 2
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_pick(entry, slates[1], g2, mich)
+
+        # Mark Week 1 CFB game final -> auto-grades CFB Survivor via Game post_save signal!
+        g1.home_score, g1.away_score, g1.is_final = 31, 24, True
+        g1.save()
+        entry.refresh_from_db()
+        self.assertTrue(entry.is_alive)
+        self.assertEqual(entry.days_survived, 1)
+
+    def test_cbb_three_day_window_survivor_coexists_with_march_madness_daily(self):
+        from cfb.services.pools.survivor import get_active_survivor_days, get_games_for_survivor_day
+
+        duke = Team.objects.create(season=self.cbb_season, name="Duke")
+        unc = Team.objects.create(season=self.cbb_season, name="UNC")
+        ku = Team.objects.create(season=self.cbb_season, name="Kansas")
+
+        base = timezone.localtime(timezone.now() + timedelta(days=2), ET).replace(hour=18, minute=0, second=0, microsecond=0)
+        # Regular-season games spanning 5 days -> 2 three-day windows
+        reg1 = Game.objects.create(season=self.cbb_season, home_team=duke, away_team=unc, kickoff=base)
+        reg2 = Game.objects.create(season=self.cbb_season, home_team=ku, away_team=unc, kickoff=base + timedelta(days=2))
+        reg3 = Game.objects.create(season=self.cbb_season, home_team=duke, away_team=ku, kickoff=base + timedelta(days=4))
+        # NCAA tournament game on the SAME start date (tests zero collision on unique_together!)
+        mm1 = Game.objects.create(
+            season=self.cbb_season,
+            tournament="NCAA",
+            tournament_round="Round of 64",
+            home_team=duke,
+            away_team=ku,
+            home_seed=1,
+            away_seed=8,
+            kickoff=base,
+        )
+
+        reg_pool = Pool.objects.create(league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="CBB 3-Day Survivor")
+        mm_pool = Pool.objects.create(league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="March Madness Survivor")
+        reg_rules = SurvivorRules.objects.create(
+            pool=reg_pool, league=self.league, season=self.cbb_season,
+            slate_mode=SurvivorRules.SLATE_MODE_MULTI_DAY, slate_span_days=3,
+            allow_elite_8_same_day_combo=False,
+        )
+        mm_rules = SurvivorRules.objects.create(
+            pool=mm_pool, league=self.league, season=self.cbb_season,
+            slate_mode=SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY,
+        )
+
+        self.assertEqual(build_or_sync_survivor_days(self.cbb_season, slate_mode="multi_day", slate_span_days=3), 2)
+        self.assertEqual(build_or_sync_survivor_days(self.cbb_season, slate_mode="tournament_daily"), 1)
+
+        reg_slates = get_active_survivor_days(reg_rules)
+        mm_slates = get_active_survivor_days(mm_rules)
+        self.assertEqual(len(reg_slates), 2)
+        self.assertEqual(len(mm_slates), 1)
+        self.assertIn(reg1, get_games_for_survivor_day(reg_slates[0]))
+        self.assertIn(reg2, get_games_for_survivor_day(reg_slates[0]))
+        self.assertIn(reg3, get_games_for_survivor_day(reg_slates[1]))
+        self.assertEqual(get_games_for_survivor_day(mm_slates[0]), [mm1])
+
