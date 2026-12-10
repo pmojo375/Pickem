@@ -236,7 +236,7 @@ def render_bracket_picks(request, league: League, user_leagues, pool: Pool, leag
         )
         user_entries = [default_entry]
 
-    # Resolve which entry we're viewing/editing (allow viewing others' brackets once locked)
+    # Resolve which entry we're viewing/editing (other members' brackets only visible once locked)
     requested_entry_id = request.GET.get("entry_id")
     active_entry: Optional[BracketEntry] = None
     viewing_other = False
@@ -247,11 +247,11 @@ def render_bracket_picks(request, league: League, user_leagues, pool: Pool, leag
         if candidate:
             if candidate.user_id == request.user.id:
                 active_entry = candidate
-            elif locked or can_manage:
+            elif locked:
                 active_entry = candidate
                 viewing_other = True
             else:
-                messages.warning(request, "Other members' brackets are hidden until the tournament tips off.")
+                messages.warning(request, "Other members' brackets are hidden until the tournament locks.")
     if active_entry is None and user_entries:
         active_entry = user_entries[0]
 
@@ -269,7 +269,7 @@ def render_bracket_picks(request, league: League, user_leagues, pool: Pool, leag
     )
 
     all_entries = []
-    if locked or can_manage:
+    if locked:
         all_entries = list(
             BracketEntry.objects.filter(pool=pool, season=season)
             .select_related("user")
@@ -291,6 +291,7 @@ def render_bracket_picks(request, league: League, user_leagues, pool: Pool, leag
             "is_editable": is_editable,
             "viewing_other": viewing_other,
             "user_entries": user_entries,
+            "my_primary_entry": user_entries[0] if user_entries else None,
             "active_entry": active_entry,
             "all_entries": all_entries,
             "can_add_entry": can_add_entry,
@@ -358,17 +359,34 @@ def bracket_save_view(request, pool_id: int):
         messages.error(request, str(exc))
         return redirect(_pool_url("picks", pool, entry_id=entry.id))
 
+    picks_count = entry.picks.count()
+    remaining = max(0, 63 - picks_count)
+    is_complete = remaining == 0
+
     if is_json:
+        msg = (
+            "Bracket complete and saved (63/63)!"
+            if is_complete
+            else f"Saved draft ({picks_count}/63) — {remaining} pick{'s' if remaining != 1 else ''} remaining!"
+        )
         return JsonResponse(
             {
                 "ok": True,
                 "entry_id": entry.id,
-                "picks_count": entry.picks.count(),
+                "picks_count": picks_count,
+                "remaining": remaining,
+                "is_complete": is_complete,
                 "max_possible_points": entry.max_possible_points,
-                "message": "Bracket saved!",
+                "message": msg,
             }
         )
-    messages.success(request, f"Saved '{entry.display_name}' ({entry.picks.count()}/63 picks).")
+    if is_complete:
+        messages.success(request, f"Submitted '{entry.display_name}' (63/63 picks complete)!")
+    else:
+        messages.warning(
+            request,
+            f"Saved '{entry.display_name}' ({picks_count}/63 picks) — {remaining} pick{'s' if remaining != 1 else ''} still incomplete before lock!",
+        )
     return redirect(_pool_url("picks", pool, entry_id=entry.id))
 
 
@@ -459,17 +477,24 @@ def render_bracket_standings(request, league: League, user_leagues, pool: Pool, 
 
     standings_rows = []
     for entry in entries:
-        champ_pick = next((p for p in entry.picks.all() if p.slot.slot_code == "CHAMP"), None)
-        can_inspect = locked or can_manage or entry.user_id == request.user.id
+        entry_picks = list(entry.picks.all())
+        champ_pick = next((p for p in entry_picks if p.slot.slot_code == "CHAMP"), None)
+        is_own = entry.user_id == request.user.id
+        can_inspect = locked or is_own
+        show_champion = locked
+        picks_count = len(entry_picks)
         standings_rows.append(
             {
                 "entry": entry,
-                "picks_count": len(entry.picks.all()),
-                "champion_pick": champ_pick.picked_team if (champ_pick and can_inspect) else None,
-                "champion_seed": champ_pick.picked_seed if (champ_pick and can_inspect) else None,
-                "champion_eliminated": champ_pick.is_eliminated if champ_pick else False,
+                "is_own": is_own,
+                "picks_count": picks_count,
+                "is_incomplete": picks_count < 63,
+                "champion_pick": champ_pick.picked_team if (champ_pick and show_champion) else None,
+                "champion_seed": champ_pick.picked_seed if (champ_pick and show_champion) else None,
+                "champion_eliminated": champ_pick.is_eliminated if (champ_pick and show_champion) else False,
                 "round_points": [entry.round_points.get(str(r), 0) for r in range(1, 7)],
                 "can_inspect": can_inspect,
+                "show_tiebreaker": locked or is_own,
             }
         )
 
@@ -870,25 +895,21 @@ def render_survivor_standings(request, league: League, user_leagues, pool: Pool,
     standings_rows = []
     for entry in entries:
         picks_by_day = {}
-        e8_combo_used = False
+        e8_combo_used_locked = False
         for p in entry.picks.all():
             picks_by_day.setdefault(p.day_id, []).append(p)
-            if p.day.is_elite_8_day_1 and p.covers_next_day:
-                e8_combo_used = True
+            if p.day.is_elite_8_day_1 and p.covers_next_day and is_pick_locked(rules, p.day, p.game, now=now):
+                e8_combo_used_locked = True
 
         cells = []
         for d in days:
             d_picks = picks_by_day.get(d.id, [])
-            if d.is_elite_8_day_2 and e8_combo_used and not d_picks:
+            if d.is_elite_8_day_2 and e8_combo_used_locked and not d_picks:
                 cells.append({"status": "covered", "picks": []})
                 continue
             visible_picks = []
             for p in d_picks:
-                visible = (
-                    entry.user_id == request.user.id
-                    or can_manage
-                    or is_pick_locked(rules, d, p.game, now=now)
-                )
+                visible = is_pick_locked(rules, d, p.game, now=now)
                 visible_picks.append({"pick": p, "visible": visible})
             cells.append({"status": "picks" if visible_picks else "empty", "picks": visible_picks})
 

@@ -500,3 +500,13 @@ class TournamentSimulationTests(TestCase):
             "NCAA", "NCAA Men's Basketball Championship - Midwest - Sweet 16"
         )
         self.assertEqual((r_num, r_name, region), (4, "Sweet 16", "Midwest"))
+
+    def test_default_completed_tournament_year_uses_cbbd_end_year(self):
+        from cfb.services.pools.simulation import default_completed_tournament_year
+
+        # Before mid-April (tournament not yet finished) -> prior year's CBBD season
+        self.assertEqual(default_completed_tournament_year(datetime(2026, 3, 15, 12, 0, tzinfo=ET)), 2025)
+        self.assertEqual(default_completed_tournament_year(datetime(2027, 2, 10, 12, 0, tzinfo=ET)), 2026)
+        # On/after April 15 (that spring's tournament is complete) -> current calendar year
+        self.assertEqual(default_completed_tournament_year(datetime(2026, 4, 20, 12, 0, tzinfo=ET)), 2026)
+        self.assertEqual(default_completed_tournament_year(datetime(2026, 12, 10, 12, 0, tzinfo=ET)), 2026)

@@ -142,10 +142,21 @@
                                 {% endif %}
                             </p>
                         {% else %}
-                            <h2 class="card-title text-2xl">Fill out your March Madness bracket</h2>
+                            <h2 class="card-title text-2xl flex-wrap">
+                                <span>Fill out your March Madness bracket</span>
+                                {% if bracket_summary.picks_count < 63 %}
+                                <span class="badge badge-warning badge-sm">Incomplete ({{ bracket_summary.picks_count }}/63)</span>
+                                {% else %}
+                                <span class="badge badge-success badge-sm">Complete (63/63)</span>
+                                {% endif %}
+                            </h2>
                             <p class="text-base-content/70">
-                                {{ bracket_summary.picks_count }} of 63 games picked.
-                                {% if bracket_summary.lock_time %}Locks {{ bracket_summary.lock_time|date:"M j, g:i A T" }}.{% endif %}
+                                {% if bracket_summary.picks_count < 63 %}
+                                    {{ bracket_summary.picks_count }} of 63 games picked — finish your remaining picks before tipoff.
+                                {% else %}
+                                    All 63 games picked! You can still edit your bracket until lock.
+                                {% endif %}
+                                {% if bracket_summary.lock_time %} Locks {{ bracket_summary.lock_time|date:"M j, g:i A T" }}.{% endif %}
                             </p>
                         {% endif %}
                     </div>

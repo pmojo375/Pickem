@@ -13,8 +13,8 @@ from cfb.services.pools.simulation import (
 
 class Command(BaseCommand):
     help = (
-        "Populate a sandbox March Madness tournament (defaults to last year) "
-        "with Bracket Challenge & Survivor pools ready for pre-tipoff picks."
+        "Populate a sandbox March Madness tournament (defaults to the most recently completed "
+        "CBBD season) with Bracket Challenge & Survivor pools ready for pre-tipoff picks."
     )
 
     def add_arguments(self, parser):
@@ -22,7 +22,10 @@ class Command(BaseCommand):
             "--year",
             type=int,
             default=None,
-            help="Tournament season year to simulate (defaults to last year, e.g. 2025).",
+            help=(
+                "CBBD season end-year to simulate (e.g. 2026 for the 2025-26 tournament). "
+                "Defaults to the most recently completed tournament year."
+            ),
         )
         parser.add_argument(
             "--source",
