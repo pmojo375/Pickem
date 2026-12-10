@@ -381,21 +381,44 @@ class LiveScoreUpdater {
     }
     
     /**
-     * Check if a game is currently live
+     * Check whether a game belongs to football (default true for older payloads).
      */
-    isGameLive(game) {
-        return !game.is_final && game.quarter > 0;
+    isFootballGame(game) {
+        return !(game && game.sport && game.sport.is_football === false);
     }
 
     /**
-     * Check if a game has started (kickoff passed or quarter set).
-     * Matches server-side has_started: any non-null quarter counts.
+     * Format the in-game period label (e.g. Q1, 1H, 2H, Halftime, OT).
+     */
+    formatPeriodLabel(game) {
+        if (!game) {
+            return '';
+        }
+        if (game.period_label) {
+            return game.period_label;
+        }
+        if (game.quarter != null && game.quarter !== '') {
+            return `Q${game.quarter}`;
+        }
+        return '';
+    }
+
+    /**
+     * Check if a game is currently live
+     */
+    isGameLive(game) {
+        return !game.is_final && ((game.quarter != null && game.quarter > 0) || Boolean(game.period_label));
+    }
+
+    /**
+     * Check if a game has started (kickoff passed or period set).
+     * Matches server-side has_started: any non-null quarter or period_label counts.
      */
     isGameStarted(game) {
         if (!game) {
             return false;
         }
-        if (game.quarter != null) {
+        if (game.quarter != null || game.period_label) {
             return true;
         }
         if (game.kickoff) {
@@ -431,11 +454,13 @@ class LiveScoreUpdater {
         }
         
         // Check quarter/period changes
-        if (oldGame.quarter !== newGame.quarter) {
+        const oldPeriodLabel = oldGame.period_label || '';
+        const newPeriodLabel = newGame.period_label || '';
+        if (oldGame.quarter !== newGame.quarter || oldPeriodLabel !== newPeriodLabel) {
             changes.push({
                 type: 'quarter',
-                old: oldGame.quarter,
-                new: newGame.quarter
+                old: oldPeriodLabel || oldGame.quarter,
+                new: newPeriodLabel || newGame.quarter
             });
         }
         
@@ -788,7 +813,7 @@ class LiveScoreUpdater {
      * Show/hide football icon for which team has possession
      */
     updatePossession(gameElement, game) {
-        const possession = (!game.is_final && game.possession) ? game.possession : '';
+        const possession = (this.isFootballGame(game) && !game.is_final && game.possession) ? game.possession : '';
         gameElement.querySelectorAll('[data-possession-icon]').forEach(icon => {
             const side = icon.getAttribute('data-possession-icon');
             icon.classList.toggle('hidden', side !== possession);
@@ -805,6 +830,14 @@ class LiveScoreUpdater {
         }
 
         let el = statusElement.querySelector('[data-down-distance]');
+        if (!this.isFootballGame(game)) {
+            if (el) {
+                el.textContent = '';
+                el.classList.add('hidden');
+            }
+            return;
+        }
+
         const downText = (!game.is_final && game.down_distance_text) ? game.down_distance_text : '';
         const ballOn = (!game.is_final && game.ball_on) ? game.ball_on : '';
 
@@ -908,7 +941,7 @@ class LiveScoreUpdater {
     }
     
     /**
-     * Update game status (quarter, clock, final)
+     * Update game status (period, clock, final)
      */
     updateGameStatus(gameElement, game) {
         const statusElement = gameElement.querySelector('[data-game-status]');
@@ -959,6 +992,7 @@ class LiveScoreUpdater {
         let preservedDownHTML = '';
         const existingDown = statusElement.querySelector('[data-down-distance]');
         if (
+            this.isFootballGame(game) &&
             existingDown &&
             !existingDown.classList.contains('hidden') &&
             (existingDown.textContent || '').trim()
@@ -967,6 +1001,7 @@ class LiveScoreUpdater {
         }
         
         let statusHTML = '';
+        const periodLabel = this.formatPeriodLabel(game);
         
         if (game.is_final) {
             statusHTML = `
@@ -975,21 +1010,23 @@ class LiveScoreUpdater {
     ${kickoffTimeText ? `<div class="text-xs text-base-content/60">${kickoffTimeText}</div>` : ''}
 </div>
 ${spreadBadgeHTML}`;
-        } else if (game.quarter != null && game.quarter !== '') {
-            const downText = game.down_distance_text || '';
-            const ballOn = game.ball_on || '';
-            let downHTML;
-            if (downText) {
-                downHTML = `<div class="text-xs font-bold text-warning/90 mt-1" data-down-distance title="${ballOn ? `${downText} at ${ballOn}` : downText}">${downText}${ballOn ? `<span class="opacity-70 font-semibold"> · ${ballOn}</span>` : ''}</div>`;
-            } else if (preservedDownHTML) {
-                downHTML = preservedDownHTML;
-            } else {
-                downHTML = `<div class="text-xs font-bold text-warning/90 mt-1 hidden" data-down-distance></div>`;
+        } else if (periodLabel) {
+            let downHTML = '';
+            if (this.isFootballGame(game)) {
+                const downText = game.down_distance_text || '';
+                const ballOn = game.ball_on || '';
+                if (downText) {
+                    downHTML = `<div class="text-xs font-bold text-warning/90 mt-1" data-down-distance title="${ballOn ? `${downText} at ${ballOn}` : downText}">${downText}${ballOn ? `<span class="opacity-70 font-semibold"> · ${ballOn}</span>` : ''}</div>`;
+                } else if (preservedDownHTML) {
+                    downHTML = preservedDownHTML;
+                } else {
+                    downHTML = `<div class="text-xs font-bold text-warning/90 mt-1 hidden" data-down-distance></div>`;
+                }
             }
             statusHTML = `
 <div class="text-center">
     <div class="text-xl md:text-2xl font-bold text-warning animate-pulse mb-1">
-        Q${game.quarter}
+        ${periodLabel}
     </div>
     <div class="text-sm md:text-base font-semibold text-warning">${game.clock || ''}</div>
     ${downHTML}

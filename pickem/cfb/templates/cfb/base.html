@@ -211,7 +211,7 @@
     <div class="navbar bg-base-100 shadow-lg sticky top-0 z-50 hidden md:flex">
         <div class="navbar-start">
             <a href="/" class="btn btn-ghost text-xl">
-                <i class="fas fa-football text-primary"></i>
+                <i class="fas {{ current_pool.sport.icon|default:'fa-trophy' }} text-primary"></i>
                 <span class="ml-2 brand-mark text-2xl">Big<span class="text-primary">Picks</span></span>
             </a>
         </div>
@@ -280,7 +280,7 @@
     <div class="navbar bg-base-100 shadow-lg sticky top-0 z-50 md:hidden">
         <div class="navbar-start">
             <a href="/" class="btn btn-ghost text-lg">
-                <i class="fas fa-football text-primary"></i>
+                <i class="fas {{ current_pool.sport.icon|default:'fa-trophy' }} text-primary"></i>
                 <span class="ml-2 brand-mark text-2xl">Big<span class="text-primary">Picks</span></span>
             </a>
         </div>
@@ -356,7 +356,7 @@
     <footer class="footer footer-center p-4 bg-base-100 text-base-content mt-auto hidden md:block">
         <aside>
             <p>
-                © 2026 BigPicks · bigpicks.app · Built for Saturday ·
+                © 2026 BigPicks · bigpicks.app · Multi-Sport Pick'em, Brackets &amp; Survivor ·
                 <a href="{% url 'contact' %}" class="link link-hover">Contact</a>
             </p>
         </aside>
@@ -406,54 +406,94 @@
 
     <script>
     /**
-     * League Selection Persistence
-     * Remembers the user's selected league across page navigations
+     * League & Pool Selection Persistence
+     * Remembers the user's selected league and per-league active pool across page navigations.
      */
     (function() {
         'use strict';
         
         const LEAGUE_STORAGE_KEY = 'cfb_pickem_selected_league_id';
+        const POOL_MAP_STORAGE_KEY = 'bigpicks_selected_pool_by_league';
         
-        // Function to save league selection to localStorage
         function saveLeagueSelection(leagueId) {
             if (leagueId) {
-                localStorage.setItem(LEAGUE_STORAGE_KEY, leagueId);
+                localStorage.setItem(LEAGUE_STORAGE_KEY, String(leagueId));
             }
         }
         
-        // Function to get saved league selection from localStorage
         function getSavedLeagueSelection() {
             return localStorage.getItem(LEAGUE_STORAGE_KEY);
         }
+
+        function getSavedPoolMap() {
+            try {
+                return JSON.parse(localStorage.getItem(POOL_MAP_STORAGE_KEY) || '{}') || {};
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function savePoolSelection(leagueId, poolId) {
+            if (!leagueId || !poolId) return;
+            const map = getSavedPoolMap();
+            map[String(leagueId)] = String(poolId);
+            localStorage.setItem(POOL_MAP_STORAGE_KEY, JSON.stringify(map));
+        }
+
+        function getSavedPoolSelection(leagueId) {
+            if (!leagueId) return null;
+            const map = getSavedPoolMap();
+            return map[String(leagueId)] || null;
+        }
         
-        // Function to handle league dropdown change
         function handleLeagueChange(selectElement) {
             const leagueId = selectElement.value;
             if (leagueId) {
                 saveLeagueSelection(leagueId);
-                
-                // Get current URL and update league_id parameter
                 const url = new URL(window.location);
                 url.searchParams.set('league_id', leagueId);
+                const savedPool = getSavedPoolSelection(leagueId);
+                if (savedPool) {
+                    url.searchParams.set('pool_id', savedPool);
+                } else {
+                    url.searchParams.delete('pool_id');
+                }
+                url.searchParams.delete('entry_id');
+                url.searchParams.delete('day_id');
+                url.searchParams.delete('week');
+                window.location.href = url.toString();
+            }
+        }
+
+        function handlePoolChange(selectElement) {
+            const poolId = selectElement.value;
+            const leagueId = selectElement.getAttribute('data-league-id') || new URLSearchParams(window.location.search).get('league_id') || getSavedLeagueSelection();
+            if (poolId) {
+                if (leagueId) {
+                    saveLeagueSelection(leagueId);
+                    savePoolSelection(leagueId, poolId);
+                }
+                const url = new URL(window.location);
+                if (leagueId) {
+                    url.searchParams.set('league_id', leagueId);
+                }
+                url.searchParams.set('pool_id', poolId);
+                url.searchParams.delete('entry_id');
+                url.searchParams.delete('day_id');
+                url.searchParams.delete('week');
                 window.location.href = url.toString();
             }
         }
         
-        // Function to update navigation links to preserve league_id
-        function updateNavigationLinks(leagueId) {
+        function updateNavigationLinks(leagueId, poolId) {
             if (!leagueId) return;
-            
-            // Pages that should preserve league_id
             const leaguePages = ['/', '/picks/', '/live/', '/standings/', '/roster/', '/settings/'];
-            
-            // Find all navigation links
             const navLinks = document.querySelectorAll('.navbar a[href], .btm-nav a[href]');
             
             navLinks.forEach(function(link) {
                 const href = link.getAttribute('href');
                 if (!href) return;
                 
-                // Check if this is a league-related page
                 const isLeaguePage = leaguePages.some(function(page) {
                     return href === page || href.startsWith(page + '?');
                 });
@@ -461,44 +501,42 @@
                 if (isLeaguePage) {
                     try {
                         const url = new URL(href, window.location.origin);
-                        // Only update if league_id is not already set
                         if (!url.searchParams.has('league_id')) {
                             url.searchParams.set('league_id', leagueId);
-                            link.setAttribute('href', url.pathname + url.search);
                         }
+                        if (poolId && !url.searchParams.has('pool_id') && url.pathname !== '/roster/') {
+                            url.searchParams.set('pool_id', poolId);
+                        }
+                        link.setAttribute('href', url.pathname + url.search);
                     } catch (e) {
-                        // If URL parsing fails, skip this link
                         console.warn('Failed to parse URL:', href, e);
                     }
                 }
             });
         }
         
-        // Attach handlers to all league dropdowns on page load
         document.addEventListener('DOMContentLoaded', function() {
-            // Find all league selector dropdowns
-            const leagueSelectors = document.querySelectorAll('select[onchange*="league_id"]');
-            
-            leagueSelectors.forEach(function(select) {
-                // Remove inline onchange handler
-                const oldOnchange = select.getAttribute('onchange');
+            // Explicit pool selectors first (never hijack them as league selectors!)
+            document.querySelectorAll('select[data-pool-selector], select[aria-label="Select pool"]').forEach(function(select) {
                 select.removeAttribute('onchange');
-                
-                // Add event listener
+                select.addEventListener('change', function() {
+                    handlePoolChange(this);
+                });
+            });
+
+            // League selectors (explicit attribute or legacy onchange without pool_id)
+            document.querySelectorAll('select[data-league-selector], select[onchange*="league_id"]:not([onchange*="pool_id"]):not([data-pool-selector])').forEach(function(select) {
+                select.removeAttribute('onchange');
                 select.addEventListener('change', function() {
                     handleLeagueChange(this);
                 });
             });
             
-            // Check if we need to redirect to include saved league_id
             const urlParams = new URLSearchParams(window.location.search);
             const currentLeagueId = urlParams.get('league_id');
+            const currentPoolId = urlParams.get('pool_id');
             const savedLeagueId = getSavedLeagueSelection();
             
-            // Only redirect if:
-            // 1. We have a saved league_id
-            // 2. Current URL doesn't have a league_id parameter
-            // 3. We're on a page that uses league selection (not on leagues list or detail pages)
             const path = window.location.pathname;
             const shouldUseLeagueSelection = !path.includes('/leagues/') && 
                                             !path.includes('/league/') &&
@@ -508,28 +546,32 @@
                                             path !== '/logout/';
             
             if (shouldUseLeagueSelection && savedLeagueId && !currentLeagueId) {
-                // Redirect to include the saved league_id
                 const url = new URL(window.location);
                 url.searchParams.set('league_id', savedLeagueId);
+                const savedPool = getSavedPoolSelection(savedLeagueId);
+                if (savedPool && !currentPoolId && path !== '/roster/') {
+                    url.searchParams.set('pool_id', savedPool);
+                }
                 window.location.href = url.toString();
-                return; // Exit early to prevent further execution
+                return;
             }
             
-            // Determine which league_id to use (current URL or saved)
             const activeLeagueId = currentLeagueId || savedLeagueId;
-            
-            // If we have a league_id in URL, save it
             if (currentLeagueId) {
                 saveLeagueSelection(currentLeagueId);
             }
+            if (activeLeagueId && currentPoolId) {
+                savePoolSelection(activeLeagueId, currentPoolId);
+            }
+            const activePoolId = currentPoolId || getSavedPoolSelection(activeLeagueId);
             
-            // Update navigation links to preserve league_id
             if (activeLeagueId) {
-                updateNavigationLinks(activeLeagueId);
+                updateNavigationLinks(activeLeagueId, activePoolId);
             }
         });
     })();
     </script>
 </body>
 </html>
+
 

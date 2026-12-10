@@ -8,12 +8,42 @@ from cfb.services.hooks import apply_forced_hook
 register = template.Library()
 
 
+from django.templatetags.static import static
+
+
 @register.filter
 def team_logo_url(team):
-    """Return the static URL for a team's logo based on CFBD ID"""
+    """Return the static path for a CFB team's local logo based on CFBD ID."""
     if team and team.cfbd_id:
         return f'logos/{team.cfbd_id}.png'
     return None
+
+
+@register.filter
+def team_logo_src(team):
+    """
+    Return a ready-to-use <img src> URL for any sport's team logo:
+    1. Local static PNG when cfbd_id is present (CFB)
+    2. Remote team.logo_url (CBBD / external providers)
+    3. ESPN NCAA CDN fallback when espn_id is present
+    """
+    if not team:
+        return ""
+    if getattr(team, "cfbd_id", None):
+        return static(f"logos/{team.cfbd_id}.png")
+    if getattr(team, "logo_url", None):
+        return team.logo_url
+    if getattr(team, "espn_id", None):
+        return f"https://a.espncdn.com/i/teamlogos/ncaa/500/{team.espn_id}.png"
+    return ""
+
+
+@register.filter
+def game_period_display(game):
+    """Format a game's live period (e.g. Q1, 1H, 2H, OT, Halftime)."""
+    if not game:
+        return ""
+    return getattr(game, "display_period", "") or (f"Q{game.quarter}" if getattr(game, "quarter", None) else "")
 
 
 @register.filter

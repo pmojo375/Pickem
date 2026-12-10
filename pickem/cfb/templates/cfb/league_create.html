@@ -38,7 +38,7 @@
                 </div>
 
                 <!-- League Description -->
-                <div class="form-control mb-6">
+                <div class="form-control mb-4">
                     <label class="label">
                         <span class="label-text font-semibold">Description (Optional)</span>
                     </label>
@@ -52,6 +52,53 @@
                         <span class="label-text-alt text-base-content/60">A brief description helps others understand your league</span>
                     </label>
                 </div>
+
+                <!-- Starting Sport & Pool Type -->
+                {% if available_sports %}
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                    <div class="form-control">
+                        <label class="label">
+                            <span class="label-text font-semibold">Starting Sport</span>
+                        </label>
+                        <select name="sport" id="create-league-sport" class="select select-bordered w-full">
+                            {% for sport in available_sports %}
+                            <option value="{{ sport.slug }}" {% if selected_sport == sport.slug %}selected{% endif %}>
+                                {{ sport.name }} ({{ sport.short_name }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-control">
+                        <label class="label">
+                            <span class="label-text font-semibold">Starting Pool Game</span>
+                        </label>
+                        <select name="pool_type" id="create-league-pool-type" class="select select-bordered w-full">
+                            {% for spec in available_pool_types %}
+                            <option value="{{ spec.slug }}" data-sports="{{ spec.supported_sports|join:',' }}" {% if selected_pool_type == spec.slug %}selected{% endif %}>
+                                {{ spec.name }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <p class="md:col-span-2 text-xs text-base-content/60 -mt-2">
+                        You can add more sports and pools (Pick'em, Bracket Challenge, Survivor) to this league anytime from the league page.
+                    </p>
+                </div>
+                <script>
+                (function() {
+                    var typeSel = document.getElementById('create-league-pool-type');
+                    var sportSel = document.getElementById('create-league-sport');
+                    if (!typeSel || !sportSel) return;
+                    typeSel.addEventListener('change', function() {
+                        var opt = typeSel.options[typeSel.selectedIndex];
+                        var allowed = (opt.getAttribute('data-sports') || '').split(',').filter(Boolean);
+                        if (allowed.length && allowed.indexOf(sportSel.value) === -1) {
+                            sportSel.value = allowed[0];
+                        }
+                    });
+                })();
+                </script>
+                {% endif %}
 
                 <div class="form-control mb-4">
                     <label class="label">

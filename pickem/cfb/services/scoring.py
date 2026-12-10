@@ -1,38 +1,68 @@
 """
 Scoring service for grading picks and updating member statistics.
-Handles complex scoring logic including ATS with/without hooks, straight-up picks, and key pick bonuses.
+Handles ATS with/without hooks, straight-up picks, and key pick bonuses across
+any sport and Pick'em pool.
 """
 import copy
 import logging
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
-from typing import Tuple, Optional, List, Dict
+from typing import Dict, List, Optional, Tuple, Union
 
 from django.db import transaction
-from django.db.models import Case, Count, F, IntegerField, Max, Q, Sum, Value, When
+from django.db.models import Case, IntegerField, Max, Sum, Value, When
 from django.utils import timezone
-from ..models import Game, Pick, League, LeagueRules, MemberWeek, MemberSeason, Week, LeagueGame, LeagueMembership
+
+from ..models import (
+    Game,
+    League,
+    LeagueGame,
+    LeagueMembership,
+    LeagueRules,
+    MemberPeriod,
+    MemberSeason,
+    Period,
+    Pick,
+    Pool,
+)
 from .hooks import apply_forced_hook
-from .schedule import get_live_week, get_week_datetime_range
+from .schedule import get_live_period, get_period_datetime_range
 
 logger = logging.getLogger(__name__)
 
 
-def round_to_half(value: Decimal) -> Decimal:
-    """Apply the forced-hook adjustment to a spread.
+def _resolve_pool_and_league(
+    pool_or_league: Union[Pool, League],
+    *,
+    pool: Optional[Pool] = None,
+    sport=None,
+) -> Tuple[Optional[Pool], League]:
+    if isinstance(pool_or_league, Pool):
+        return pool_or_league, pool_or_league.league
+    if pool is not None:
+        return pool, pool.league
+    resolved = pool_or_league.get_default_pool(sport=sport, create=False)
+    return resolved, pool_or_league
 
-    Kept as a compatibility wrapper for callers that imported the old helper.
-    """
+
+def round_to_half(value: Decimal) -> Decimal:
+    """Apply the forced-hook adjustment to a spread."""
     return apply_forced_hook(value)
 
 
-def filter_active_league_picks(qs, league: League):
+def filter_active_league_picks(qs, league_or_pool: Union[League, Pool], *, pool: Optional[Pool] = None):
     """
-    Restrict a Pick queryset to games currently on the league slate.
+    Restrict a Pick queryset to games currently on the pool slate.
 
     Deselected LeagueGames stay in the DB (is_active=False) and their Pick
-    rows are kept for history, but they must not affect week/season scoring.
+    rows are kept for history, but they must not affect period/season scoring.
     """
+    resolved_pool, league = _resolve_pool_and_league(league_or_pool, pool=pool)
+    if resolved_pool is not None:
+        return qs.filter(
+            game__league_selections__pool=resolved_pool,
+            game__league_selections__is_active=True,
+        )
     return qs.filter(
         game__league_selections__league=league,
         game__league_selections__is_active=True,
@@ -48,35 +78,28 @@ def is_pick_correct(
     """
     Determine if a pick is correct based on scoring rules.
     Returns True if correct, False if incorrect, None if it's a tie (no scoring).
-    
-    Args:
-        pick: The Pick object to grade
-        game: The finished Game object
-        league_rules: The LeagueRules for the league
-        league_game: Optional LeagueGame (avoids an extra query when already loaded)
-    
-    Returns:
-        True/False for win/loss, None for tie
     """
     if not game.is_final or game.home_score is None or game.away_score is None:
         return None
-    
+
     if league_game is None:
         try:
-            league_game = LeagueGame.objects.get(league=pick.league, game=game)
+            if getattr(pick, "pool_id", None):
+                league_game = LeagueGame.objects.get(pool_id=pick.pool_id, game=game)
+            else:
+                league_game = LeagueGame.objects.get(league=pick.league, game=game)
         except LeagueGame.DoesNotExist:
             return None
-    
+
     actual_margin = Decimal(game.home_score - game.away_score)
-    
+
     if league_rules.against_the_spread_enabled:
-        # Scoring is based on ATS
         locked_spread = league_game.locked_home_spread
         if locked_spread is None:
             logger.warning(
-                "No locked spread for league_game %s (league=%s, game=%s); treating pick as tie.",
+                "No locked spread for league_game %s (pool=%s, game=%s); treating pick as tie.",
                 league_game.id,
-                league_game.league_id,
+                league_game.pool_id,
                 league_game.game_id,
             )
             return None
@@ -84,75 +107,64 @@ def is_pick_correct(
             spread = Decimal(str(locked_spread))
         except (TypeError, InvalidOperation):
             logger.error(
-                "Invalid locked spread value '%s' for league_game %s (league=%s, game=%s); treating pick as tie.",
+                "Invalid locked spread value '%s' for league_game %s (pool=%s, game=%s); treating pick as tie.",
                 locked_spread,
                 league_game.id,
-                league_game.league_id,
+                league_game.pool_id,
                 league_game.game_id,
             )
             return None
-        
-        # Apply force hooks if enabled
+
         if league_rules.force_hooks:
             spread = apply_forced_hook(spread)
-        
-        # Check for tie (no hook enforcement and exact spread match)
+
         if not league_rules.force_hooks and actual_margin == -spread:
             return None  # Tie
 
-        # Determine home team cover
         home_covered = actual_margin > -spread
-        
-        # Determine if pick was correct
+
         if pick.picked_team_id == game.home_team_id:
             return home_covered
-        else:
-            return not home_covered
+        return not home_covered
     else:
-        # Scoring is based on straight-up winner
         if pick.picked_team_id == game.home_team_id:
             return actual_margin > 0
-        else:
-            return actual_margin < 0
+        return actual_margin < 0
 
 
 def calculate_pick_points(pick: Pick, is_correct: Optional[bool], league_rules: LeagueRules) -> int:
-    """
-    Calculate points earned for a pick.
-    
-    Args:
-        pick: The Pick object
-        is_correct: Whether the pick was correct (None = push/ungraded → 0 points)
-        league_rules: The LeagueRules for the league
-    
-    Returns:
-        Points earned (0 if incorrect or push)
-    """
+    """Calculate points earned for a pick."""
     if is_correct is not True:
         return 0
-    
+
     points = league_rules.points_per_correct_pick
-    
-    # Add key pick bonus if applicable
+
     if pick.is_key_pick and league_rules.key_picks_enabled:
         points += league_rules.key_pick_extra_points
-    
+
     return points
 
 
 def remaining_points_by_user(
-    league: League,
+    league_or_pool: Union[League, Pool],
     league_rules: Optional[LeagueRules],
     *,
-    week: Optional[Week] = None,
+    week: Optional[Period] = None,
+    period: Optional[Period] = None,
     season=None,
+    pool: Optional[Pool] = None,
 ) -> Dict[int, int]:
     """
     Max points still available from unfinished picks, keyed by user_id.
-
-    Counts only non-final games the user has already picked. Key-pick bonus
-    is included when key picks are enabled for the league.
     """
+    target_period = period or week
+    sport = (
+        target_period.season.sport
+        if target_period is not None
+        else (season.sport if season is not None else None)
+    )
+    resolved_pool, league = _resolve_pool_and_league(league_or_pool, pool=pool, sport=sport)
+
     if league_rules is None:
         base = 1
         key_extra = 1
@@ -162,12 +174,14 @@ def remaining_points_by_user(
         key_extra = league_rules.key_pick_extra_points
         key_enabled = league_rules.key_picks_enabled
 
-    qs = filter_active_league_picks(
-        Pick.objects.filter(league=league, game__is_final=False),
-        league,
+    base_qs = (
+        Pick.objects.filter(pool=resolved_pool, game__is_final=False)
+        if resolved_pool is not None
+        else Pick.objects.filter(league=league, game__is_final=False)
     )
-    if week is not None:
-        qs = qs.filter(game__week=week)
+    qs = filter_active_league_picks(base_qs, resolved_pool or league)
+    if target_period is not None:
+        qs = qs.filter(game__period=target_period)
     if season is not None:
         qs = qs.filter(game__season=season)
 
@@ -186,18 +200,12 @@ def remaining_points_by_user(
     )
 
 
-def resolve_total_points_tiebreak(week_picks) -> tuple:
+def resolve_total_points_tiebreak(period_picks) -> tuple:
     """
-    Resolve Total Points tiebreaker fields from a user's final week picks.
-
-    Looks up the week's total-points pick (not the game currently being graded),
-    so later non-TB finals do not wipe guess/actual/diff.
-
-    Returns:
-        (points_guess, points_actual, tiebreak_abs_diff)
+    Resolve Total Points tiebreaker fields from a user's final period picks.
     """
     total_pts_pick = (
-        week_picks.filter(is_total_points_game=True)
+        period_picks.filter(is_total_points_game=True)
         .select_related("game")
         .order_by("id")
         .first()
@@ -214,22 +222,13 @@ def resolve_total_points_tiebreak(week_picks) -> tuple:
     return points_guess, points_actual, abs(points_guess - points_actual)
 
 
-def calculate_tiebreaker_value(member_week: MemberWeek, league_rules: LeagueRules) -> tuple:
-    """
-    Sort key used after points for week ranking (higher is better).
-
-    Cascade:
-      1. League tiebreaker method
-      2. Correct picks
-      3. Key picks
-
-    Players only share a rank when this full tuple matches.
-    """
+def calculate_tiebreaker_value(member_period: MemberPeriod, league_rules: LeagueRules) -> tuple:
+    """Sort key used after points for period ranking (higher is better)."""
     return _tiebreak_cascade(
         league_rules,
-        correct=member_week.correct,
-        correct_key=member_week.correct_key,
-        tiebreak_abs_diff=member_week.tiebreak_abs_diff,
+        correct=member_period.correct,
+        correct_key=member_period.correct_key,
+        tiebreak_abs_diff=member_period.tiebreak_abs_diff,
     )
 
 
@@ -240,13 +239,7 @@ def _tiebreak_cascade(
     correct_key: int,
     tiebreak_abs_diff=None,
 ) -> tuple:
-    """
-    (tiebreaker_method, correct, correct_key) — all higher-is-better.
-
-    Total Points uses negated abs diff (closer guess ranks higher).
-    Missing Total Points data ranks below any resolved guess, then
-    falls through to correct / key among others missing data.
-    """
+    """(tiebreaker_method, correct, correct_key) — all higher-is-better."""
     tiebreaker = league_rules.tiebreaker if league_rules else 0
 
     if tiebreaker == 1:  # Correct Key Picks
@@ -258,54 +251,41 @@ def _tiebreak_cascade(
             method_val = -tiebreak_abs_diff
     elif tiebreaker == 3:  # Correct Picks
         method_val = correct
-    else:  # None — skip method, fall through to correct then key
+    else:
         method_val = 0
 
     return (method_val, correct, correct_key)
 
 
-def assign_ranks_for_week(member_weeks: List[MemberWeek], league_rules: LeagueRules) -> Dict[int, int]:
-    """
-    Assign ranks to member weeks with proper tiebreaker handling.
-
-    Ranking cascade:
-      1. Points (higher is better)
-      2. League tiebreaker method
-      3. Correct picks
-      4. Key picks
-    Equal on the full cascade → same competition rank (next rank skipped).
-    """
-    if not member_weeks:
+def assign_ranks_for_week(member_periods: List[MemberPeriod], league_rules: LeagueRules) -> Dict[int, int]:
+    """Assign ranks to member periods with proper tiebreaker handling."""
+    if not member_periods:
         return {}
 
-    def sort_key(member_week):
-        return (member_week.points, calculate_tiebreaker_value(member_week, league_rules))
+    def sort_key(member_period):
+        return (member_period.points, calculate_tiebreaker_value(member_period, league_rules))
 
-    sorted_weeks = sorted(member_weeks, key=sort_key, reverse=True)
+    sorted_periods = sorted(member_periods, key=sort_key, reverse=True)
 
     rank_map = {}
     current_rank = 1
     previous_key = None
 
-    for index, member_week in enumerate(sorted_weeks):
-        key = sort_key(member_week)
+    for index, member_period in enumerate(sorted_periods):
+        key = sort_key(member_period)
         if previous_key is not None and key != previous_key:
             current_rank = index + 1
-        rank_map[member_week.id] = current_rank
+        rank_map[member_period.id] = current_rank
         previous_key = key
 
     return rank_map
 
 
-def assign_ranks_for_season(member_seasons: List[MemberSeason], league_rules: LeagueRules) -> Dict[int, Dict[str, int]]:
-    """
-    Assign ranks to member seasons with proper tiebreaker handling.
-    Calculates both full season ranks and adjusted ranks (with drops).
+assign_ranks_for_period = assign_ranks_for_week
 
-    Same cascade as weeks: points → league tiebreaker → correct → key picks.
-    Total Points is weekly-only, so on season it is a no-op and standings
-    fall through to correct then key picks.
-    """
+
+def assign_ranks_for_season(member_seasons: List[MemberSeason], league_rules: LeagueRules) -> Dict[int, Dict[str, int]]:
+    """Assign full season ranks and adjusted ranks (with drops)."""
     if not member_seasons:
         return {}
 
@@ -323,7 +303,6 @@ def assign_ranks_for_season(member_seasons: List[MemberSeason], league_rules: Le
                 correct_key = member_season.correct_key
             else:
                 points, correct, correct_key = get_adjusted_stats(member_season)
-            # Season has no cumulative total-points diff; cascade still applies.
             return (
                 points,
                 _tiebreak_cascade(
@@ -359,8 +338,8 @@ def assign_ranks_for_season(member_seasons: List[MemberSeason], league_rules: Le
     result = {}
     for member_season in member_seasons:
         result[member_season.id] = {
-            'rank': full_rank_map.get(member_season.id, 0),
-            'rank_with_drops': adjusted_rank_map.get(member_season.id, 0)
+            "rank": full_rank_map.get(member_season.id, 0),
+            "rank_with_drops": adjusted_rank_map.get(member_season.id, 0),
         }
 
     return result
@@ -369,87 +348,76 @@ def assign_ranks_for_season(member_seasons: List[MemberSeason], league_rules: Le
 @transaction.atomic
 def update_member_week_for_game(game: Game) -> int:
     """
-    Update MemberWeek records for a finished game.
-    Called when a game is marked as is_final.
-    
-    Returns the number of MemberWeek records updated.
+    Update MemberPeriod (and MemberSeason) records for every pool that selected
+    this finalized game.
     """
     if not game.is_final:
         return 0
-    
+
     updated_count = 0
-    
-    # Get all leagues that have this game
+
     league_games = LeagueGame.objects.filter(
-        game=game, 
-        is_active=True
-    ).select_related('league')
-    
+        game=game,
+        is_active=True,
+    ).select_related("league", "pool")
+
     if not league_games.exists():
         return 0
-    
-    # Get the week
-    if not game.week:
+
+    if not game.period_id:
         return 0
-    
+
     for league_game in league_games:
+        pool = league_game.pool
         league = league_game.league
-        
+
         try:
-            league_rules = LeagueRules.objects.get(league=league, season=game.season)
+            league_rules = LeagueRules.objects.get(pool=pool, season=game.season)
         except LeagueRules.DoesNotExist:
-            logger.warning(f"No rules found for league {league.id} season {game.season.id}")
+            logger.warning("No rules found for pool %s season %s", pool.id, game.season.id)
             continue
-        
-        # Get all picks for this game in this league
+
         picks = Pick.objects.filter(
-            league=league,
-            game=game
-        ).select_related('user')
-        
+            pool=pool,
+            game=game,
+        ).select_related("user")
+
         for pick in picks:
-            # Grade the pick (always overwrite so spread changes regrade cleanly)
             is_correct = is_pick_correct(pick, game, league_rules, league_game=league_game)
             if pick.is_correct != is_correct:
                 pick.is_correct = is_correct
-                pick.save(update_fields=['is_correct'])
-            
-            # Get or create MemberWeek
-            member_week, created = MemberWeek.objects.get_or_create(
-                league=league,
-                week=game.week,
-                user=pick.user
+                pick.save(update_fields=["is_correct"])
+
+            member_period, _ = MemberPeriod.objects.get_or_create(
+                pool=pool,
+                period=game.period,
+                user=pick.user,
+                defaults={"league": league},
             )
-            
-            # Stats from picks on final games still active on this league's slate.
-            # is_correct=None on a final game means push/tie (not "ungraded").
+
             user_picks = filter_active_league_picks(
                 Pick.objects.filter(
-                    league=league,
+                    pool=pool,
                     user=pick.user,
-                    game__week=game.week,
+                    game__period=game.period,
                     game__is_final=True,
                 ),
-                league,
+                pool,
             )
-            
+
             correct_count = user_picks.filter(is_correct=True).count()
             incorrect_count = user_picks.filter(is_correct=False).count()
             ties_count = user_picks.filter(is_correct__isnull=True).count()
-            
-            # Count key picks correct
+
             key_picks_correct = user_picks.filter(
                 is_key_pick=True,
-                is_correct=True
+                is_correct=True,
             ).count()
-            
-            # Calculate total points for the week
+
             total_points = 0
-            for week_pick in user_picks:
-                total_points += calculate_pick_points(week_pick, week_pick.is_correct, league_rules)
-            
-            # Total Points TB must be resolved from the week's TB pick every time
-            # a game finals — otherwise later non-TB games wipe guess/diff to None.
+            for period_pick in user_picks:
+                total_points += calculate_pick_points(period_pick, period_pick.is_correct, league_rules)
+
             points_guess = None
             points_actual = None
             tiebreak_abs_diff = None
@@ -458,98 +426,100 @@ def update_member_week_for_game(game: Game) -> int:
                     user_picks
                 )
 
-            # Update MemberWeek
-            member_week.picks_made = user_picks.count()
-            member_week.correct = correct_count
-            member_week.incorrect = incorrect_count
-            member_week.ties = ties_count
-            member_week.correct_key = key_picks_correct
-            member_week.points = total_points
-            member_week.points_guess = points_guess
-            member_week.points_actual = points_actual
-            member_week.tiebreak_abs_diff = tiebreak_abs_diff
-            member_week.save()
-            
+            member_period.picks_made = user_picks.count()
+            member_period.correct = correct_count
+            member_period.incorrect = incorrect_count
+            member_period.ties = ties_count
+            member_period.correct_key = key_picks_correct
+            member_period.points = total_points
+            member_period.points_guess = points_guess
+            member_period.points_actual = points_actual
+            member_period.tiebreak_abs_diff = tiebreak_abs_diff
+            member_period.save()
+
             updated_count += 1
-        
-        # After updating all picks for this league/week, calculate ranks and update MemberSeason
-        week_member_weeks = MemberWeek.objects.filter(
-            league=league,
-            week=game.week,
-            user_id__in=LeagueMembership.objects.filter(league=league, is_active=True).values_list('user_id', flat=True),
+
+        active_user_ids = LeagueMembership.objects.filter(
+            league=league, is_active=True
+        ).values_list("user_id", flat=True)
+        period_member_periods = MemberPeriod.objects.filter(
+            pool=pool,
+            period=game.period,
+            user_id__in=active_user_ids,
         )
-        
-        if week_member_weeks.exists():
-            # Calculate and assign ranks
-            rank_map = assign_ranks_for_week(list(week_member_weeks), league_rules)
-            for member_week in week_member_weeks:
-                if member_week.id in rank_map:
-                    member_week.rank = rank_map[member_week.id]
-                    member_week.save(update_fields=['rank'])
-        
-        update_member_season_for_league(league, game.season)
-    
+
+        if period_member_periods.exists():
+            rank_map = assign_ranks_for_week(list(period_member_periods), league_rules)
+            for member_period in period_member_periods:
+                if member_period.id in rank_map:
+                    member_period.rank = rank_map[member_period.id]
+                    member_period.save(update_fields=["rank"])
+
+        update_member_season_for_league(pool, game.season)
+
     logger.debug(
-        "Updated %s MemberWeek records for game %s",
+        "Updated %s MemberPeriod records for game %s",
         updated_count,
         game.id,
     )
     return updated_count
 
 
+update_member_period_for_game = update_member_week_for_game
+
+
 @transaction.atomic
-def update_member_season_for_league(league: League, season) -> int:
+def update_member_season_for_league(league_or_pool: Union[League, Pool], season, *, pool: Optional[Pool] = None) -> int:
     """
-    Update all MemberSeason records for a league/season by aggregating MemberWeek data.
-    Implements drop_weeks logic to exclude worst performing weeks from season standings.
-    
-    Returns the number of MemberSeason records updated.
+    Update all MemberSeason records for a pool/season by aggregating MemberPeriod data.
+    Implements drop_weeks logic to exclude worst performing periods from season standings.
     """
-    updated_count = 0
-    
-    # Get all members of this league
-    from django.contrib.auth.models import User
-    from ..models import LeagueGame
-    
-    try:
-        league_rules = LeagueRules.objects.get(league=league, season=season)
-    except LeagueRules.DoesNotExist:
-        logger.warning(f"No rules found for league {league.id} season {season.id}")
+    resolved_pool, league = _resolve_pool_and_league(
+        league_or_pool, pool=pool, sport=season.sport if season else None
+    )
+    if resolved_pool is None:
         return 0
-    
-    members = LeagueMembership.objects.filter(league=league, is_active=True).values_list('user_id', flat=True)
-    
-    # Get weeks that have finalized games for this league
-    weeks_with_finalized_games = set(
+
+    updated_count = 0
+
+    try:
+        league_rules = LeagueRules.objects.get(pool=resolved_pool, season=season)
+    except LeagueRules.DoesNotExist:
+        logger.warning("No rules found for pool %s season %s", resolved_pool.id, season.id)
+        return 0
+
+    members = LeagueMembership.objects.filter(league=league, is_active=True).values_list("user_id", flat=True)
+
+    periods_with_finalized_games = set(
         LeagueGame.objects.filter(
-            league=league,
+            pool=resolved_pool,
             game__season=season,
             game__is_final=True,
-            is_active=True
-        ).values_list('game__week_id', flat=True).distinct()
+            is_active=True,
+        )
+        .values_list("game__period_id", flat=True)
+        .distinct()
     )
-    
+
     for user_id in members:
-        member_season, created = MemberSeason.objects.get_or_create(
-            league=league,
+        member_season, _ = MemberSeason.objects.get_or_create(
+            pool=resolved_pool,
             season=season,
-            user_id=user_id
+            user_id=user_id,
+            defaults={"league": league},
         )
-        
-        # Get all MemberWeek records for this user in this league/season
-        all_member_weeks = MemberWeek.objects.filter(
-            league=league,
-            week__season=season,
-            user_id=user_id
-        ).select_related('week').order_by('week__number')
-        
-        # Filter to only include weeks that have finalized games
-        member_weeks_with_finals = all_member_weeks.filter(
-            week_id__in=weeks_with_finalized_games
+
+        all_member_periods = MemberPeriod.objects.filter(
+            pool=resolved_pool,
+            period__season=season,
+            user_id=user_id,
+        ).select_related("period").order_by("period__number")
+
+        member_periods_with_finals = all_member_periods.filter(
+            period_id__in=periods_with_finalized_games
         )
-        
-        if not member_weeks_with_finals.exists():
-            # Reset if no weeks with finalized games
+
+        if not member_periods_with_finals.exists():
             member_season.through_week = 0
             member_season.picks_made = 0
             member_season.correct = 0
@@ -557,7 +527,6 @@ def update_member_season_for_league(league: League, season) -> int:
             member_season.ties = 0
             member_season.correct_key = 0
             member_season.points = 0
-            # Reset dropped week stats
             member_season.points_dropped = 0
             member_season.picks_made_dropped = 0
             member_season.correct_dropped = 0
@@ -565,96 +534,77 @@ def update_member_season_for_league(league: League, season) -> int:
             member_season.ties_dropped = 0
             member_season.correct_key_dropped = 0
         else:
-            # First, calculate full season stats from all weeks with finalized games
-            full_season_stats = member_weeks_with_finals.aggregate(
-                max_week=Max('week__number'),
-                total_picks=Sum('picks_made'),
-                total_correct=Sum('correct'),
-                total_incorrect=Sum('incorrect'),
-                total_ties=Sum('ties'),
-                total_correct_key=Sum('correct_key'),
-                total_points=Sum('points')
+            full_season_stats = member_periods_with_finals.aggregate(
+                max_period=Max("period__number"),
+                total_picks=Sum("picks_made"),
+                total_correct=Sum("correct"),
+                total_incorrect=Sum("incorrect"),
+                total_ties=Sum("ties"),
+                total_correct_key=Sum("correct_key"),
+                total_points=Sum("points"),
             )
-            
-            # Store full season stats in original fields
-            member_season.through_week = full_season_stats['max_week'] or 0
-            member_season.picks_made = full_season_stats['total_picks'] or 0
-            member_season.correct = full_season_stats['total_correct'] or 0
-            member_season.incorrect = full_season_stats['total_incorrect'] or 0
-            member_season.ties = full_season_stats['total_ties'] or 0
-            member_season.correct_key = full_season_stats['total_correct_key'] or 0
-            member_season.points = full_season_stats['total_points'] or 0
-            
-            # Initialize dropped stats to 0
+
+            member_season.through_week = full_season_stats["max_period"] or 0
+            member_season.picks_made = full_season_stats["total_picks"] or 0
+            member_season.correct = full_season_stats["total_correct"] or 0
+            member_season.incorrect = full_season_stats["total_incorrect"] or 0
+            member_season.ties = full_season_stats["total_ties"] or 0
+            member_season.correct_key = full_season_stats["total_correct_key"] or 0
+            member_season.points = full_season_stats["total_points"] or 0
+
             member_season.points_dropped = 0
             member_season.picks_made_dropped = 0
             member_season.correct_dropped = 0
             member_season.incorrect_dropped = 0
             member_season.ties_dropped = 0
             member_season.correct_key_dropped = 0
-            
-            # Apply drop_weeks logic if enabled
-            if league_rules.drop_weeks > 0 and len(member_weeks_with_finals) > league_rules.drop_weeks:
-                # Convert to list for sorting
-                weeks_list = list(member_weeks_with_finals)
-                
-                # Sort weeks by points (ascending) to identify worst weeks
-                # Then by tiebreaker (ascending) as secondary sort based on league rules
-                # Ascending = worst first; mirror ranking cascade (points → TB → correct → key)
-                def get_week_tiebreaker_key(week):
+
+            if league_rules.drop_weeks > 0 and len(member_periods_with_finals) > league_rules.drop_weeks:
+                periods_list = list(member_periods_with_finals)
+
+                def get_period_tiebreaker_key(mp):
                     return (
-                        week.points,
+                        mp.points,
                         _tiebreak_cascade(
                             league_rules,
-                            correct=week.correct,
-                            correct_key=week.correct_key,
-                            tiebreak_abs_diff=week.tiebreak_abs_diff,
+                            correct=mp.correct,
+                            correct_key=mp.correct_key,
+                            tiebreak_abs_diff=mp.tiebreak_abs_diff,
                         ),
                     )
 
-                weeks_list.sort(key=get_week_tiebreaker_key)
-                
-                # Get the weeks to drop (worst performing)
-                weeks_to_drop = weeks_list[:league_rules.drop_weeks]
-                
-                # Calculate dropped stats from the worst weeks
-                dropped_stats = sum((week.picks_made for week in weeks_to_drop), 0), \
-                               sum((week.correct for week in weeks_to_drop), 0), \
-                               sum((week.incorrect for week in weeks_to_drop), 0), \
-                               sum((week.ties for week in weeks_to_drop), 0), \
-                               sum((week.correct_key for week in weeks_to_drop), 0), \
-                               sum((week.points for week in weeks_to_drop), 0)
-                
-                member_season.picks_made_dropped = dropped_stats[0]
-                member_season.correct_dropped = dropped_stats[1]
-                member_season.incorrect_dropped = dropped_stats[2]
-                member_season.ties_dropped = dropped_stats[3]
-                member_season.correct_key_dropped = dropped_stats[4]
-                member_season.points_dropped = dropped_stats[5]
-        
+                periods_list.sort(key=get_period_tiebreaker_key)
+                periods_to_drop = periods_list[: league_rules.drop_weeks]
+
+                member_season.picks_made_dropped = sum((p.picks_made for p in periods_to_drop), 0)
+                member_season.correct_dropped = sum((p.correct for p in periods_to_drop), 0)
+                member_season.incorrect_dropped = sum((p.incorrect for p in periods_to_drop), 0)
+                member_season.ties_dropped = sum((p.ties for p in periods_to_drop), 0)
+                member_season.correct_key_dropped = sum((p.correct_key for p in periods_to_drop), 0)
+                member_season.points_dropped = sum((p.points for p in periods_to_drop), 0)
+
         member_season.save()
         updated_count += 1
-    
-    # Calculate and assign season ranks
+
     season_member_seasons = MemberSeason.objects.filter(
-        league=league,
+        pool=resolved_pool,
         season=season,
-        user_id__in=LeagueMembership.objects.filter(league=league, is_active=True).values_list('user_id', flat=True),
+        user_id__in=LeagueMembership.objects.filter(league=league, is_active=True).values_list("user_id", flat=True),
     )
-    
+
     if season_member_seasons.exists():
         rank_map = assign_ranks_for_season(list(season_member_seasons), league_rules)
         for member_season in season_member_seasons:
             if member_season.id in rank_map:
                 ranks = rank_map[member_season.id]
-                member_season.rank = ranks['rank']
-                member_season.rank_with_drops = ranks['rank_with_drops']
-                member_season.save(update_fields=['rank', 'rank_with_drops'])
-    
+                member_season.rank = ranks["rank"]
+                member_season.rank_with_drops = ranks["rank_with_drops"]
+                member_season.save(update_fields=["rank", "rank_with_drops"])
+
     logger.debug(
-        "Updated %s MemberSeason records for league %s season %s",
+        "Updated %s MemberSeason records for pool %s season %s",
         updated_count,
-        league.id,
+        resolved_pool.id,
         season.id,
     )
     return updated_count
@@ -663,109 +613,101 @@ def update_member_season_for_league(league: League, season) -> int:
 @transaction.atomic
 def recalculate_all_member_stats(season) -> dict:
     """
-    Recalculate all member statistics for a season.
-    Used for catching up after fixes or migrations.
-    
-    Returns a dict with statistics about the operation.
+    Recalculate all member statistics for a season across all pools of that sport.
     """
     stats = {
-        'leagues_processed': 0,
-        'member_weeks_updated': 0,
-        'member_seasons_updated': 0,
-        'errors': []
+        "leagues_processed": 0,
+        "member_weeks_updated": 0,
+        "member_seasons_updated": 0,
+        "errors": [],
     }
-    
-    # Get all leagues
-    leagues = League.objects.all()
-    
-    for league in leagues:
+
+    pools = Pool.objects.filter(sport=season.sport, pool_type=Pool.POOL_TYPE_PICKEM).select_related("league")
+
+    for pool in pools:
+        league = pool.league
         try:
-            stats['leagues_processed'] += 1
-            
-            # Get all weeks for this league in the season
-            weeks = Week.objects.filter(season=season)
-            
-            # Clear existing MemberWeek and MemberSeason for this league/season
-            MemberWeek.objects.filter(
-                league=league,
-                week__season=season
+            stats["leagues_processed"] += 1
+
+            periods = Period.objects.filter(season=season)
+
+            MemberPeriod.objects.filter(
+                pool=pool,
+                period__season=season,
             ).delete()
-            
+
             MemberSeason.objects.filter(
-                league=league,
-                season=season
+                pool=pool,
+                season=season,
             ).delete()
-            
-            # Get all members
+
             members = LeagueMembership.objects.filter(league=league, is_active=True)
-            
+
             try:
-                league_rules = LeagueRules.objects.get(league=league, season=season)
+                league_rules = LeagueRules.objects.get(pool=pool, season=season)
             except LeagueRules.DoesNotExist:
-                logger.warning(f"No rules found for league {league.id} season {season.id}")
+                logger.warning("No rules found for pool %s season %s", pool.id, season.id)
                 continue
-            
+
             for member in members:
-                for week in weeks:
-                    # Create MemberWeek
-                    member_week = MemberWeek.objects.create(
+                for period in periods:
+                    member_period = MemberPeriod.objects.create(
                         league=league,
-                        week=week,
+                        pool=pool,
+                        period=period,
                         user=member.user,
                         picks_made=0,
                         correct=0,
                         incorrect=0,
                         ties=0,
                         correct_key=0,
-                        points=0
+                        points=0,
                     )
-                    
-                    # Picks on final, still-active league games (None = push/tie)
-                    week_picks = filter_active_league_picks(
+
+                    period_picks = filter_active_league_picks(
                         Pick.objects.filter(
-                            league=league,
+                            pool=pool,
                             user=member.user,
-                            game__week=week,
+                            game__period=period,
                             game__is_final=True,
                         ),
-                        league,
+                        pool,
                     )
-                    
-                    if week_picks.exists():
-                        # Calculate stats
-                        correct_count = week_picks.filter(is_correct=True).count()
-                        incorrect_count = week_picks.filter(is_correct=False).count()
-                        ties_count = week_picks.filter(is_correct__isnull=True).count()
-                        key_correct_count = week_picks.filter(is_key_pick=True, is_correct=True).count()
-                        
+
+                    if period_picks.exists():
+                        correct_count = period_picks.filter(is_correct=True).count()
+                        incorrect_count = period_picks.filter(is_correct=False).count()
+                        ties_count = period_picks.filter(is_correct__isnull=True).count()
+                        key_correct_count = period_picks.filter(is_key_pick=True, is_correct=True).count()
+
                         total_points = 0
-                        for pick in week_picks:
+                        for pick in period_picks:
                             total_points += calculate_pick_points(pick, pick.is_correct, league_rules)
-                        
+
                         points_guess = None
                         points_actual = None
                         tiebreak_abs_diff = None
                         if league_rules.tiebreaker == 2:
                             points_guess, points_actual, tiebreak_abs_diff = (
-                                resolve_total_points_tiebreak(week_picks)
+                                resolve_total_points_tiebreak(period_picks)
                             )
 
-                        member_week.picks_made = week_picks.count()
-                        member_week.correct = correct_count
-                        member_week.incorrect = incorrect_count
-                        member_week.ties = ties_count
-                        member_week.correct_key = key_correct_count
-                        member_week.points = total_points
-                        member_week.points_guess = points_guess
-                        member_week.points_actual = points_actual
-                        member_week.tiebreak_abs_diff = tiebreak_abs_diff
-                        member_week.save()
-                        
-                        stats['member_weeks_updated'] += 1
-                
-                # Create/update MemberSeason
+                        member_period.picks_made = period_picks.count()
+                        member_period.correct = correct_count
+                        member_period.incorrect = incorrect_count
+                        member_period.ties = ties_count
+                        member_period.correct_key = key_correct_count
+                        member_period.points = total_points
+                        member_period.points_guess = points_guess
+                        member_period.points_actual = points_actual
+                        member_period.tiebreak_abs_diff = tiebreak_abs_diff
+                        member_period.save()
+
+                        stats["member_weeks_updated"] += 1
+
                 member_season = MemberSeason.objects.create(
                     league=league,
+                    pool=pool,
                     season=season,
                     user=member.user,
                     through_week=0,
@@ -774,104 +716,83 @@ def recalculate_all_member_stats(season) -> dict:
                     incorrect=0,
                     ties=0,
                     correct_key=0,
-                    points=0
+                    points=0,
                 )
-                
-                # Get weeks that have finalized games for this league
-                from ..models import LeagueGame
-                weeks_with_finalized_games = set(
+
+                periods_with_finalized_games = set(
                     LeagueGame.objects.filter(
-                        league=league,
+                        pool=pool,
                         game__season=season,
                         game__is_final=True,
-                        is_active=True
-                    ).values_list('game__week_id', flat=True).distinct()
-                )
-                
-                # Get all MemberWeek records for this user in this league/season
-                all_member_weeks = MemberWeek.objects.filter(
-                    league=league,
-                    week__season=season,
-                    user=member.user
-                ).select_related('week').order_by('week__number')
-                
-                # Filter to only include weeks that have finalized games
-                member_weeks_with_finals = all_member_weeks.filter(
-                    week_id__in=weeks_with_finalized_games
-                )
-                
-                if member_weeks_with_finals.exists():
-                    # First, calculate full season stats from all weeks with finalized games
-                    full_season_stats = member_weeks_with_finals.aggregate(
-                        max_week=Max('week__number'),
-                        total_picks=Sum('picks_made'),
-                        total_correct=Sum('correct'),
-                        total_incorrect=Sum('incorrect'),
-                        total_ties=Sum('ties'),
-                        total_correct_key=Sum('correct_key'),
-                        total_points=Sum('points')
+                        is_active=True,
                     )
-                    
-                    # Store full season stats in original fields
-                    member_season.through_week = full_season_stats['max_week'] or 0
-                    member_season.picks_made = full_season_stats['total_picks'] or 0
-                    member_season.correct = full_season_stats['total_correct'] or 0
-                    member_season.incorrect = full_season_stats['total_incorrect'] or 0
-                    member_season.ties = full_season_stats['total_ties'] or 0
-                    member_season.correct_key = full_season_stats['total_correct_key'] or 0
-                    member_season.points = full_season_stats['total_points'] or 0
-                    
-                    # Initialize dropped stats to 0
+                    .values_list("game__period_id", flat=True)
+                    .distinct()
+                )
+
+                all_member_periods = MemberPeriod.objects.filter(
+                    pool=pool,
+                    period__season=season,
+                    user=member.user,
+                ).select_related("period").order_by("period__number")
+
+                member_periods_with_finals = all_member_periods.filter(
+                    period_id__in=periods_with_finalized_games
+                )
+
+                if member_periods_with_finals.exists():
+                    full_season_stats = member_periods_with_finals.aggregate(
+                        max_period=Max("period__number"),
+                        total_picks=Sum("picks_made"),
+                        total_correct=Sum("correct"),
+                        total_incorrect=Sum("incorrect"),
+                        total_ties=Sum("ties"),
+                        total_correct_key=Sum("correct_key"),
+                        total_points=Sum("points"),
+                    )
+
+                    member_season.through_week = full_season_stats["max_period"] or 0
+                    member_season.picks_made = full_season_stats["total_picks"] or 0
+                    member_season.correct = full_season_stats["total_correct"] or 0
+                    member_season.incorrect = full_season_stats["total_incorrect"] or 0
+                    member_season.ties = full_season_stats["total_ties"] or 0
+                    member_season.correct_key = full_season_stats["total_correct_key"] or 0
+                    member_season.points = full_season_stats["total_points"] or 0
+
                     member_season.points_dropped = 0
                     member_season.picks_made_dropped = 0
                     member_season.correct_dropped = 0
                     member_season.incorrect_dropped = 0
                     member_season.ties_dropped = 0
                     member_season.correct_key_dropped = 0
-                    
-                    # Apply drop_weeks logic if enabled
-                    if league_rules.drop_weeks > 0 and len(member_weeks_with_finals) > league_rules.drop_weeks:
-                        # Convert to list for sorting
-                        weeks_list = list(member_weeks_with_finals)
-                        
-                        # Sort weeks by points (ascending) to identify worst weeks
-                        # Then by tiebreaker (ascending) as secondary sort based on league rules
-                        # Ascending = worst first; mirror ranking cascade
-                        def get_week_tiebreaker_key(week):
+
+                    if league_rules.drop_weeks > 0 and len(member_periods_with_finals) > league_rules.drop_weeks:
+                        periods_list = list(member_periods_with_finals)
+
+                        def get_period_tiebreaker_key(mp):
                             return (
-                                week.points,
+                                mp.points,
                                 _tiebreak_cascade(
                                     league_rules,
-                                    correct=week.correct,
-                                    correct_key=week.correct_key,
-                                    tiebreak_abs_diff=week.tiebreak_abs_diff,
+                                    correct=mp.correct,
+                                    correct_key=mp.correct_key,
+                                    tiebreak_abs_diff=mp.tiebreak_abs_diff,
                                 ),
                             )
 
-                        weeks_list.sort(key=get_week_tiebreaker_key)
-                        
-                        # Get the weeks to drop (worst performing)
-                        weeks_to_drop = weeks_list[:league_rules.drop_weeks]
-                        
-                        # Calculate dropped stats from the worst weeks
-                        dropped_stats = sum((week.picks_made for week in weeks_to_drop), 0), \
-                                       sum((week.correct for week in weeks_to_drop), 0), \
-                                       sum((week.incorrect for week in weeks_to_drop), 0), \
-                                       sum((week.ties for week in weeks_to_drop), 0), \
-                                       sum((week.correct_key for week in weeks_to_drop), 0), \
-                                       sum((week.points for week in weeks_to_drop), 0)
-                        
-                        member_season.picks_made_dropped = dropped_stats[0]
-                        member_season.correct_dropped = dropped_stats[1]
-                        member_season.incorrect_dropped = dropped_stats[2]
-                        member_season.ties_dropped = dropped_stats[3]
-                        member_season.correct_key_dropped = dropped_stats[4]
-                        member_season.points_dropped = dropped_stats[5]
-                    
+                        periods_list.sort(key=get_period_tiebreaker_key)
+                        periods_to_drop = periods_list[: league_rules.drop_weeks]
+
+                        member_season.picks_made_dropped = sum((p.picks_made for p in periods_to_drop), 0)
+                        member_season.correct_dropped = sum((p.correct for p in periods_to_drop), 0)
+                        member_season.incorrect_dropped = sum((p.incorrect for p in periods_to_drop), 0)
+                        member_season.ties_dropped = sum((p.ties for p in periods_to_drop), 0)
+                        member_season.correct_key_dropped = sum((p.correct_key for p in periods_to_drop), 0)
+                        member_season.points_dropped = sum((p.points for p in periods_to_drop), 0)
+
                     member_season.save()
-                    stats['member_seasons_updated'] += 1
+                    stats["member_seasons_updated"] += 1
                 else:
-                    # No weeks with finalized games - reset all stats
                     member_season.through_week = 0
                     member_season.picks_made = 0
                     member_season.correct = 0
@@ -886,42 +807,43 @@ def recalculate_all_member_stats(season) -> dict:
                     member_season.ties_dropped = 0
                     member_season.correct_key_dropped = 0
                     member_season.save()
-                    stats['member_seasons_updated'] += 1
-            
-            # After all members have their stats calculated, calculate ranks for each week
-            for week in weeks:
-                # Calculate and assign week ranks for this week across all members
-                week_member_weeks = MemberWeek.objects.filter(
-                    league=league,
-                    week=week,
-                    user_id__in=LeagueMembership.objects.filter(league=league, is_active=True).values_list('user_id', flat=True),
+                    stats["member_seasons_updated"] += 1
+
+            active_user_ids = LeagueMembership.objects.filter(
+                league=league, is_active=True
+            ).values_list("user_id", flat=True)
+
+            for period in periods:
+                period_member_periods = MemberPeriod.objects.filter(
+                    pool=pool,
+                    period=period,
+                    user_id__in=active_user_ids,
                 )
-                if week_member_weeks.exists():
-                    rank_map = assign_ranks_for_week(list(week_member_weeks), league_rules)
-                    for member_week in week_member_weeks:
-                        if member_week.id in rank_map:
-                            member_week.rank = rank_map[member_week.id]
-                            member_week.save(update_fields=['rank'])
-            
-            # Calculate and assign season ranks across all members
+                if period_member_periods.exists():
+                    rank_map = assign_ranks_for_week(list(period_member_periods), league_rules)
+                    for member_period in period_member_periods:
+                        if member_period.id in rank_map:
+                            member_period.rank = rank_map[member_period.id]
+                            member_period.save(update_fields=["rank"])
+
             season_member_seasons = MemberSeason.objects.filter(
-                league=league,
+                pool=pool,
                 season=season,
-                user_id__in=LeagueMembership.objects.filter(league=league, is_active=True).values_list('user_id', flat=True),
+                user_id__in=active_user_ids,
             )
             if season_member_seasons.exists():
                 rank_map = assign_ranks_for_season(list(season_member_seasons), league_rules)
                 for member_season in season_member_seasons:
                     if member_season.id in rank_map:
                         ranks = rank_map[member_season.id]
-                        member_season.rank = ranks['rank']
-                        member_season.rank_with_drops = ranks['rank_with_drops']
-                        member_season.save(update_fields=['rank', 'rank_with_drops'])
-        
+                        member_season.rank = ranks["rank"]
+                        member_season.rank_with_drops = ranks["rank_with_drops"]
+                        member_season.save(update_fields=["rank", "rank_with_drops"])
+
         except Exception as e:
-            logger.error(f"Error processing league {league.id}: {e}", exc_info=True)
-            stats['errors'].append(f"League {league.id}: {str(e)}")
-    
+            logger.error("Error processing pool %s: %s", pool.id, e, exc_info=True)
+            stats["errors"].append(f"Pool {pool.id}: {str(e)}")
+
     return stats
 
 
@@ -946,8 +868,9 @@ def _game_counts_now(game: Game, now) -> bool:
     return game.kickoff <= now
 
 
-def score_week_slate(league, league_games, member_ids, league_rules, now):
-    """Grade one snapshot of a league slate for every active member."""
+def score_week_slate(league_or_pool: Union[League, Pool], league_games, member_ids, league_rules, now, *, pool: Optional[Pool] = None):
+    """Grade one snapshot of a pool slate for every active member."""
+    resolved_pool, league = _resolve_pool_and_league(league_or_pool, pool=pool)
     league_game_by_game = {lg.game_id: lg for lg in league_games}
     rows = {
         user_id: {
@@ -970,11 +893,18 @@ def score_week_slate(league, league_games, member_ids, league_rules, now):
     }
     simulated_games = {}
 
-    picks = Pick.objects.filter(
-        league=league,
-        game_id__in=league_game_by_game,
-        user_id__in=member_ids,
-    )
+    if resolved_pool is not None:
+        picks = Pick.objects.filter(
+            pool=resolved_pool,
+            game_id__in=league_game_by_game,
+            user_id__in=member_ids,
+        )
+    else:
+        picks = Pick.objects.filter(
+            league=league,
+            game_id__in=league_game_by_game,
+            user_id__in=member_ids,
+        )
 
     for pick in picks:
         row = rows[pick.user_id]
@@ -1036,11 +966,15 @@ def official_week_places(rows, league_rules):
     """Final-only places in standings order, with shared ranks after tiebreaks."""
     def official_sort_key(user_id):
         row = rows[user_id]
-        return (row["official_points"], _tiebreak_cascade(
-            league_rules, correct=row["final_correct"],
-            correct_key=row["official_correct_key"],
-            tiebreak_abs_diff=row["official_tiebreak_abs_diff"],
-        ))
+        return (
+            row["official_points"],
+            _tiebreak_cascade(
+                league_rules,
+                correct=row["final_correct"],
+                correct_key=row["official_correct_key"],
+                tiebreak_abs_diff=row["official_tiebreak_abs_diff"],
+            ),
+        )
 
     places = {}
     for _, tied_members in groupby(sorted(rows, key=official_sort_key, reverse=True), key=official_sort_key):
@@ -1051,18 +985,24 @@ def official_week_places(rows, league_rules):
     return places
 
 
-def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Optional[dict]:
+def live_week_snapshot(
+    league_or_pool: Union[League, Pool],
+    user,
+    week: Optional[Period] = None,
+    *,
+    period: Optional[Period] = None,
+    pool: Optional[Pool] = None,
+) -> Optional[dict]:
     """
-    This user's week rank and points if every started game ended at the current score.
+    This user's period rank and points if every started game ended at the current score.
+    """
+    target_period = period or week
+    sport = target_period.season.sport if target_period is not None else None
+    resolved_pool, league = _resolve_pool_and_league(league_or_pool, pool=pool, sport=sport)
 
-    Final games use the same grader as standings. In-progress games with a score
-    count too, so the live page can show a total without waiting for final.
-    Unstarted games are left out. Returns None until at least one slate game
-    has a score.
-    """
-    if week is None:
-        week = get_live_week(league)
-    if week is None:
+    if target_period is None:
+        target_period = get_live_period(resolved_pool or league)
+    if target_period is None:
         return None
 
     member_ids = list(
@@ -1073,12 +1013,13 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
     if user.id not in member_ids:
         return None
 
-    start, end = get_week_datetime_range(week)
+    start, end = get_period_datetime_range(target_period)
+    lg_filter = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
     league_games = list(
         LeagueGame.objects.filter(
-            league=league,
+            **lg_filter,
             is_active=True,
-            game__season=week.season,
+            game__season=target_period.season,
             game__kickoff__range=(start, end),
         ).select_related("game")
     )
@@ -1098,8 +1039,9 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
     if not any_scoreable:
         return None
 
-    league_rules = LeagueRules.objects.filter(league=league, season=week.season).first() or LeagueRules()
-    rows = score_week_slate(league, league_games, member_ids, league_rules, now)
+    rules_filter = {"pool": resolved_pool} if resolved_pool is not None else {"league": league}
+    league_rules = LeagueRules.objects.filter(**rules_filter, season=target_period.season).first() or LeagueRules()
+    rows = score_week_slate(resolved_pool or league, league_games, member_ids, league_rules, now)
 
     def sort_key(user_id):
         row = rows[user_id]
@@ -1126,8 +1068,6 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
 
     places = official_week_places(rows, league_rules)
     mine = rows[user.id]
-    # Compare official points with the nearest competitor in the official
-    # standings, not with a projected total from games still in progress.
     official_ordered = list(places)
     official_position = official_ordered.index(user.id)
     if len(official_ordered) == 1:
@@ -1144,9 +1084,11 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
     rank = rank_by_user[user.id]
 
     return {
-        "week_id": week.id,
-        "week_number": week.number,
-        "week_label": f"Week {week.number}",
+        "week_id": target_period.id,
+        "period_id": target_period.id,
+        "week_number": target_period.number,
+        "week_label": target_period.display_name,
+        "period_label": target_period.display_name,
         "rank": rank,
         "rank_label": _ordinal(rank),
         "field_size": len(member_ids),
@@ -1165,3 +1107,6 @@ def live_week_snapshot(league: League, user, week: Optional[Week] = None) -> Opt
         "final_ties": mine["final_ties"],
         "has_live_games": has_live_games,
     }
+
+
+live_period_snapshot = live_week_snapshot

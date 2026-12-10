@@ -85,3 +85,4 @@ target/
 pickem/Pick Data/*
 pickem/logs/*
 pickem/cfbd_data/*
+pickem/cbbd_data/*

@@ -18,6 +18,12 @@ class Command(BaseCommand):
             help='Season year to recalculate stats for (e.g., 2025)',
         )
         parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
+        )
+        parser.add_argument(
             '--no-confirm',
             action='store_true',
             help='Skip confirmation prompt',
@@ -30,18 +36,19 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         season_year = options['season']
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
         no_confirm = options['no_confirm']
         grade_picks = options['grade_picks']
 
         # Verify season exists
         try:
-            season = Season.objects.get(year=season_year)
+            season = Season.objects.get(sport__slug=sport_slug, year=season_year)
         except Season.DoesNotExist:
-            raise CommandError(f'Season {season_year} does not exist')
+            raise CommandError(f'Season {sport_slug} {season_year} does not exist')
 
         self.stdout.write(
             self.style.WARNING(
-                f'About to recalculate all member statistics for {season.year}'
+                f'About to recalculate all member statistics for {season.sport.short_name} {season.year}'
             )
         )
         

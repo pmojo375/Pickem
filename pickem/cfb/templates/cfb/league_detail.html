@@ -40,7 +40,7 @@
                 </div>
                 <div class="flex gap-2 flex-wrap items-center">
                     {% if can_manage_this_league %}
-                    <a href="{% url 'settings' %}?league_id={{ league.id }}" class="btn btn-primary btn-sm">
+                    <a href="{% url 'settings' %}?league_id={{ league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="btn btn-primary btn-sm">
                         <i class="fas fa-cog mr-2"></i>Rules &amp; games
                     </a>
                     {% endif %}
@@ -115,24 +115,184 @@
 
         <div class="stat bg-base-100 rounded-lg shadow">
             <div class="stat-figure text-accent">
-                <i class="fas fa-football text-3xl"></i>
+                <i class="fas {{ current_pool.sport.icon|default:'fa-trophy' }} text-3xl"></i>
             </div>
             <div class="stat-title">Season</div>
             <div class="stat-value text-2xl">{% if active_season %}{{ active_season.year }}{% else %}—{% endif %}</div>
+            {% if current_pool %}
+            <div class="stat-desc">{{ current_pool.display_name }}</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- League Pools -->
+    <div class="card bg-base-100 shadow-xl mb-6">
+        <div class="card-body">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+                <h2 class="card-title text-2xl">
+                    <i class="fas fa-layer-group mr-2 text-primary"></i>Pools ({{ league_pools|length }})
+                </h2>
+                <p class="text-sm text-base-content/70">Run multiple sports and pool games under one roster.</p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {% for pool_item in league_pools %}
+                <div class="card bg-base-200 border-2 {% if current_pool and pool_item.id == current_pool.id %}border-primary{% else %}border-base-300{% endif %}">
+                    <div class="card-body p-4">
+                        <div class="flex items-start justify-between gap-2">
+                            <div>
+                                <a href="{% url 'league_detail' league.id %}?pool_id={{ pool_item.id }}" class="font-bold text-lg flex items-center gap-2 hover:text-primary">
+                                    <i class="fas {{ pool_item.sport.icon }} text-primary"></i>
+                                    {{ pool_item.display_name }}
+                                </a>
+                                <div class="flex flex-wrap gap-1.5 mt-1">
+                                    <span class="badge badge-outline badge-sm">{{ pool_item.sport.name }}</span>
+                                    <span class="badge badge-ghost badge-sm">{{ pool_item.get_pool_type_display }}</span>
+                                    {% if pool_item.is_active %}
+                                    <span class="badge badge-success badge-sm">Active</span>
+                                    {% else %}
+                                    <span class="badge badge-warning badge-sm">Paused</span>
+                                    {% endif %}
+                                </div>
+                            </div>
+                            {% if can_manage_this_league %}
+                            <form method="post" action="{% url 'league_pool_toggle' league.id pool_item.id %}">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-xs btn-ghost">
+                                    {% if pool_item.is_active %}Pause{% else %}Activate{% endif %}
+                                </button>
+                            </form>
+                            {% endif %}
+                        </div>
+                        <div class="flex flex-wrap gap-2 mt-3">
+                            <a href="/picks/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-primary">
+                                {% if pool_item.pool_type == 'bracket' %}Bracket{% elif pool_item.pool_type == 'survivor' %}Survivor Picks{% else %}Picks{% endif %}
+                            </a>
+                            <a href="/live/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-outline">Live</a>
+                            <a href="/standings/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-outline">Standings</a>
+                            {% if can_manage_this_league %}
+                            <a href="/settings/?league_id={{ league.id }}&pool_id={{ pool_item.id }}" class="btn btn-xs btn-ghost">
+                                {% if pool_item.pool_type == 'pickem' %}Rules &amp; Games{% else %}Rules &amp; Setup{% endif %}
+                            </a>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+
+            {% if can_manage_this_league %}
+            <div class="divider">Add a Pool</div>
+            <form method="post" action="{% url 'league_pool_create' league.id %}" class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                {% csrf_token %}
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Sport</span></label>
+                    <select name="sport" id="add-pool-sport" class="select select-bordered select-sm w-full" required>
+                        {% for sport in available_sports %}
+                        <option value="{{ sport.slug }}">{{ sport.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Pool Type</span></label>
+                    <select name="pool_type" id="add-pool-type" class="select select-bordered select-sm w-full" required>
+                        {% for spec in available_pool_types %}
+                        <option value="{{ spec.slug }}" data-sports="{{ spec.supported_sports|join:',' }}">
+                            {{ spec.name }}{% if spec.supported_sports %} ({{ spec.supported_sports|join:', '|upper }}){% endif %}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Custom Name (Optional)</span></label>
+                    <input type="text" name="name" maxlength="120" placeholder="e.g. March Madness Bracket" class="input input-bordered input-sm w-full" />
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">
+                    <i class="fas fa-plus mr-1"></i>Add Pool
+                </button>
+            </form>
+            <script>
+            (function() {
+                var typeSel = document.getElementById('add-pool-type');
+                var sportSel = document.getElementById('add-pool-sport');
+                if (!typeSel || !sportSel) return;
+                typeSel.addEventListener('change', function() {
+                    var opt = typeSel.options[typeSel.selectedIndex];
+                    var allowed = (opt.getAttribute('data-sports') || '').split(',').filter(Boolean);
+                    if (allowed.length && allowed.indexOf(sportSel.value) === -1) {
+                        sportSel.value = allowed[0];
+                    }
+                });
+            })();
+            </script>
+            {% endif %}
         </div>
     </div>
     {% endif %}
 
-    {% if league_rules or payout_summary %}
+    {% if league_rules or payout_summary or bracket_rules or survivor_rules %}
     <div class="card bg-base-100 shadow-xl mb-6">
         <div class="card-body">
             <h2 class="card-title text-2xl mb-2">
-                <i class="fas fa-gavel mr-2 text-primary"></i>League rules
+                <i class="fas fa-gavel mr-2 text-primary"></i>Pool rules
+                {% if current_pool %}
+                <span class="badge badge-outline">{{ current_pool.display_name }}</span>
+                {% endif %}
                 {% if active_season %}
                 <span class="badge badge-ghost">{{ active_season.year }}</span>
                 {% endif %}
             </h2>
+            {% if bracket_rules %}
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Points per Round</div>
+                    <div class="font-semibold">
+                        R64: {{ bracket_rules.points_round_64 }} · R32: {{ bracket_rules.points_round_32 }} · S16: {{ bracket_rules.points_sweet_16 }} · E8: {{ bracket_rules.points_elite_8 }} · F4: {{ bracket_rules.points_final_four }} · Champ: {{ bracket_rules.points_championship }}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Scoring &amp; Bonuses</div>
+                    <div class="font-semibold">
+                        {% if bracket_rules.against_the_spread_enabled %}Against the Spread{% if bracket_rules.force_hooks %} (Force Hooks){% endif %}{% else %}Straight Up{% endif %}
+                        · Upset Bonus: {{ bracket_rules.get_upset_bonus_mode_display }}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Entries &amp; Tiebreaker</div>
+                    <div class="font-semibold">
+                        Up to {{ bracket_rules.max_entries_per_user }} bracket{{ bracket_rules.max_entries_per_user|pluralize }} / member
+                        {% if bracket_rules.tiebreaker_enabled %}· Champ Total Pts Tiebreaker{% endif %}
+                        {% if bracket_rules.entry_fee > 0 %}· ${{ bracket_rules.entry_fee }} entry{% endif %}
+                    </div>
+                </div>
+            </div>
+            {% elif survivor_rules %}
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Schedule Mode</div>
+                    <div class="font-semibold">
+                        {{ survivor_rules.get_slate_mode_display }}{% if survivor_rules.slate_mode == 'multi_day' %} ({{ survivor_rules.slate_span_days }}-day windows){% endif %}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Elimination &amp; Picks</div>
+                    <div class="font-semibold">
+                        {{ survivor_rules.picks_per_day }} pick{{ survivor_rules.picks_per_day|pluralize }}/slate · {{ survivor_rules.strikes_allowed }} strike{{ survivor_rules.strikes_allowed|pluralize }} = out
+                        {% if survivor_rules.allow_elite_8_same_day_combo and survivor_rules.slate_mode == 'tournament_daily' %}· 2-Team Elite 8 Combo{% endif %}
+                    </div>
+                </div>
+                <div class="bg-base-200 rounded-lg p-3">
+                    <div class="text-xs uppercase opacity-60 mb-1">Scoring &amp; Reuse</div>
+                    <div class="font-semibold">
+                        {% if survivor_rules.against_the_spread_enabled %}ATS{% else %}Straight Up{% endif %}
+                        · {% if survivor_rules.prevent_team_reuse %}No Repeating Teams{% else %}Team Reuse Allowed{% endif %}
+                        {% if survivor_rules.entry_fee > 0 %}· ${{ survivor_rules.entry_fee }} entry{% endif %}
+                    </div>
+                </div>
+            </div>
+            {% else %}
             {% include "cfb/includes/league_rules_readonly.html" %}
+            {% endif %}
         </div>
     </div>
     {% endif %}
@@ -408,6 +568,7 @@
                                 {% if is_admin %}
                                 <form method="post" action="{% url 'league_member_paid' league.id membership.id %}" class="inline-block ml-1">
                                     {% csrf_token %}
+                                    {% if current_pool %}<input type="hidden" name="pool_id" value="{{ current_pool.id }}">{% endif %}
                                     {% if membership.season_paid %}
                                     <input type="hidden" name="paid" value="unpaid">
                                     <button type="submit" class="btn btn-ghost btn-xs">Mark unpaid</button>

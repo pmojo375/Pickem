@@ -63,6 +63,13 @@ app.conf.beat_schedule = {
         'options': {'expires': 3600},
         'kwargs': {'force': True},  # Force update to refresh all games
     },
+    # Daily postseason refresh (7 AM) so March Madness next-round matchups populate overnight
+    'sync-postseason-games': {
+        'task': 'cfb.tasks.pull_season_games',
+        'schedule': crontab(hour=7, minute=0),
+        'options': {'expires': 3600},
+        'kwargs': {'season_type': 'postseason', 'force': True},
+    },
     # Monday 6 AM; task retries next day (up to 3x) if polls are not out yet
     'sync-rankings': {
         'task': 'cfb.tasks.update_rankings',

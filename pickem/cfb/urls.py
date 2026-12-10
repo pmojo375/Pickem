@@ -1,7 +1,7 @@
 from django.urls import path
 from django.views.generic import RedirectView
 from . import views
-from . import api_views, pwa
+from . import api_views, pool_views, pwa
 
 urlpatterns = [
     path('', views.home_view, name='home'),
@@ -18,6 +18,18 @@ urlpatterns = [
     path('standings/what-if/', views.standings_what_if_view, name='standings_what_if'),
     path('settings/', views.settings_view, name='settings'),
     path('settings/new-season/', views.start_new_season_view, name='start_new_season'),
+    # Bracket Challenge action endpoints
+    path('pools/<int:pool_id>/bracket/save/', pool_views.bracket_save_view, name='bracket_save'),
+    path('pools/<int:pool_id>/bracket/entries/create/', pool_views.bracket_entry_create_view, name='bracket_entry_create'),
+    path('pools/<int:pool_id>/bracket/entries/<int:entry_id>/delete/', pool_views.bracket_entry_delete_view, name='bracket_entry_delete'),
+    path('pools/<int:pool_id>/bracket/rules/save/', pool_views.bracket_save_rules_view, name='bracket_save_rules'),
+    path('pools/<int:pool_id>/bracket/sync/', pool_views.bracket_sync_tree_view, name='bracket_sync_tree'),
+    # March Madness Survivor action endpoints
+    path('pools/<int:pool_id>/survivor/pick/', pool_views.survivor_pick_submit_view, name='survivor_pick_submit'),
+    path('pools/<int:pool_id>/survivor/picks/<int:pick_id>/remove/', pool_views.survivor_pick_remove_view, name='survivor_pick_remove'),
+    path('pools/<int:pool_id>/survivor/entries/create/', pool_views.survivor_entry_create_view, name='survivor_entry_create'),
+    path('pools/<int:pool_id>/survivor/rules/save/', pool_views.survivor_save_rules_view, name='survivor_save_rules'),
+    path('pools/<int:pool_id>/survivor/sync/', pool_views.survivor_sync_days_view, name='survivor_sync_days'),
     path('announcements/<int:announcement_id>/dismiss/', views.announcement_dismiss_view, name='announcement_dismiss'),
     path('leagues/<int:league_id>/entry-fee-receipt/dismiss/', views.entry_fee_receipt_dismiss_view, name='entry_fee_receipt_dismiss'),
     path('account/', views.account_view, name='account'),
@@ -46,6 +58,8 @@ urlpatterns = [
     path('leagues/<int:league_id>/leave/', views.league_leave_view, name='league_leave'),
     path('leagues/<int:league_id>/members/<int:membership_id>/status/', views.league_member_status_view, name='league_member_status'),
     path('leagues/<int:league_id>/members/<int:membership_id>/paid/', views.league_member_paid_view, name='league_member_paid'),
+    path('leagues/<int:league_id>/pools/create/', views.league_pool_create_view, name='league_pool_create'),
+    path('leagues/<int:league_id>/pools/<int:pool_id>/toggle/', views.league_pool_toggle_view, name='league_pool_toggle'),
     # App utility endpoints (avoid Django admin path)
     path('cfb-admin/import-schedule/', views.admin_import_schedule, name='admin_import_schedule'),
     path('cfb-admin/update-live/', views.admin_update_live, name='admin_update_live'),

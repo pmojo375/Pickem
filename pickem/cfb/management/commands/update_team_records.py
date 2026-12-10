@@ -21,6 +21,12 @@ class Command(BaseCommand):
             help='Season year to update team records for (e.g., 2025)',
         )
         parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
+        )
+        parser.add_argument(
             '--no-confirm',
             action='store_true',
             help='Skip confirmation prompt',
@@ -33,21 +39,22 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         season_year = options['season']
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
         no_confirm = options['no_confirm']
         dry_run = options['dry_run']
 
         # Verify season exists
         try:
-            season = Season.objects.get(year=season_year)
+            season = Season.objects.get(sport__slug=sport_slug, year=season_year)
         except Season.DoesNotExist:
-            raise CommandError(f'Season {season_year} does not exist')
+            raise CommandError(f'Season {sport_slug} {season_year} does not exist')
 
         # Get all teams for this season
         teams = Team.objects.filter(season=season)
         team_count = teams.count()
 
         if team_count == 0:
-            raise CommandError(f'No teams found for season {season_year}')
+            raise CommandError(f'No teams found for season {sport_slug} {season_year}')
 
         # Get completed games count for display
         from cfb.models import Game
@@ -61,7 +68,7 @@ class Command(BaseCommand):
 
         self.stdout.write(
             self.style.WARNING(
-                f'About to update team records for {season.year}'
+                f'About to update team records for {season.sport.short_name} {season.year}'
             )
         )
         self.stdout.write(f'  Teams to update: {team_count}')
@@ -79,7 +86,7 @@ class Command(BaseCommand):
         # Use the service function to update records
         try:
             self.stdout.write(self.style.SUCCESS('\nCalculating records from completed games...'))
-            result = update_team_records(season_year, dry_run=dry_run)
+            result = update_team_records(season_year, dry_run=dry_run, sport_slug=sport_slug)
             
             if dry_run:
                 self.stdout.write(self.style.SUCCESS(f'\nDRY RUN Results:'))
@@ -111,7 +118,7 @@ class Command(BaseCommand):
             self.stdout.write(f'  Teams updated: {result["teams_updated"]}')
 
             # Show some sample records
-            sample_teams = get_team_record_summary(season_year, limit=10)
+            sample_teams = get_team_record_summary(season_year, limit=10, sport_slug=sport_slug)
             if sample_teams:
                 self.stdout.write(self.style.SUCCESS('\nTop 10 teams by wins:'))
                 for team in sample_teams:

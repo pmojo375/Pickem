@@ -136,7 +136,7 @@
 {% if current_league %}
 <div id="live-week-state" hidden
      data-week-id="{{ live_week.id|default_if_none:'' }}"
-     data-endpoint="{% url 'api_live_standing' %}?league_id={{ current_league.id }}"></div>
+     data-endpoint="{% url 'api_live_standing' %}?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}"></div>
 {% endif %}
     <div class="mb-6">
     <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -146,7 +146,7 @@
                 Live Games
             </h1>
             {% if live_week %}
-            <p class="text-sm text-base-content/60 mb-2">Week {{ live_week.number }}</p>
+            <p class="text-sm text-base-content/60 mb-2">{{ live_week.display_name }}{% if current_pool %} · {{ current_pool.display_name }}{% endif %}</p>
             {% endif %}
             <div class="flex items-center gap-3">
                 <p class="text-base-content/70">Track your picks in real-time</p>
@@ -157,7 +157,7 @@
             </div>
         </div>
         
-        <div class="flex flex-col md:flex-row gap-2 md:gap-3">
+        <div class="flex flex-wrap items-center gap-2 md:gap-3">
             <!-- League Selector -->
             {% if user_leagues.count > 1 %}
             <div class="form-control w-full md:w-auto">
@@ -171,6 +171,22 @@
             </div>
             {% elif current_league %}
             <div class="badge badge-primary badge-lg">{{ current_league.name }}</div>
+            {% endif %}
+            {% if current_league and league_pools|length > 1 %}
+            <div class="form-control w-full md:w-auto">
+                <select class="select select-bordered select-secondary" aria-label="Select pool" onchange="window.location.href='?league_id={{ current_league.id }}&pool_id=' + this.value">
+                    {% for pool_opt in league_pools %}
+                    <option value="{{ pool_opt.id }}" {% if current_pool and pool_opt.id == current_pool.id %}selected{% endif %}>
+                        {{ pool_opt.display_name }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+            {% elif current_pool %}
+            <div class="badge badge-outline badge-lg gap-1">
+                <i class="fas {{ current_pool.sport.icon }}"></i>
+                {{ current_pool.sport.short_name }}
+            </div>
             {% endif %}
         </div>
     </div>
@@ -204,7 +220,7 @@
                 </div>
             {% else %}
                 {# Game card #}
-                {% with p=item.pick lg=item.league_game %}
+                {% with p=item.pick lg=item.league_game is_football=item.pick.game.season.sport.is_football %}
                 <div class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow" 
              data-game-id="{{ p.game.id }}"
              data-external-id="{{ p.game.external_id }}"
@@ -217,20 +233,26 @@
                     <!-- Away Team -->
                     {% team_covered_spread p.game.away_team p.game lg.locked_home_spread as away_covered %}
                     <div data-team-side="away" class="flex items-center gap-2 md:gap-3 p-2 md:p-3 rounded-t-lg md:rounded-l-lg md:rounded-tr-none w-full md:w-auto md:flex-1 border-b md:border-b-0 md:border-r-2 border-base-300 {% if p.game.is_final and p.picked_team_id == p.game.away_team.id and p.is_correct %}bg-success/10 ring-4 ring-green-500 z-20{% elif p.game.is_final and p.picked_team_id != p.game.away_team.id and away_covered %}bg-error/10 ring-4 ring-red-500 z-20{% elif p.picked_team_id == p.game.away_team.id %}bg-primary/20 ring-2 ring-primary z-10{% else %}bg-base-200{% endif %}">
-                        {% if p.game.away_team|team_logo_url %}
-                        <img src="{% static p.game.away_team|team_logo_url %}" 
+                        {% with away_logo=p.game.away_team|team_logo_src %}
+                        {% if away_logo %}
+                        <img src="{{ away_logo }}" 
                              alt="{{ p.game.away_team.name }}" 
                              class="team-logo w-10 h-10 md:w-12 md:h-12 object-contain flex-shrink-0" />
                         {% endif %}
+                        {% endwith %}
                         <div class="flex-1 min-w-0" data-team-info>
                             <div class="flex items-center gap-1 mb-1">
-                                {% if team_rankings and p.game.away_team.id in team_rankings %}
+                                {% if p.game.away_seed %}
+                                    <span class="badge badge-neutral badge-xs font-bold mr-1">{{ p.game.away_seed }}</span>
+                                {% elif team_rankings and p.game.away_team.id in team_rankings %}
                                     <span class="badge badge-warning badge-xs font-bold mr-1">#{{ team_rankings|get_item:p.game.away_team.id }}</span>
                                 {% endif %}
                                 <span class="font-bold text-xs md:text-sm leading-tight">{{ p.game.away_team.name }}</span>
+                                {% if is_football %}
                                 <i class="fas fa-football text-warning text-xs {% if p.game.possession != 'away' or p.game.is_final %}hidden{% endif %}"
                                    data-possession-icon="away"
                                    title="Has possession"></i>
+                                {% endif %}
                                 {% if p.game.away_team|team_won_game:p.game %}
                                     <i class="fas fa-trophy text-success text-xs" title="Winner"></i>
                                 {% endif %}
@@ -265,12 +287,14 @@
                                 <div class="text-xs text-base-content/60">{{ p.game.kickoff|eastern_time }}</div>
                             </div>
                         {% else %}
-                            {% if p.game.quarter %}
+                            {% with live_period_str=p.game|game_period_display %}
+                            {% if live_period_str %}
                                 <div class="text-center">
                                     <div class="text-xl md:text-2xl font-bold text-warning animate-pulse mb-1">
-                                        Q{{ p.game.quarter }}
+                                        {{ live_period_str }}
                                     </div>
                                     <div class="text-sm md:text-base font-semibold text-warning">{{ p.game.clock }}</div>
+                                    {% if is_football %}
                                     <div class="text-xs font-semibold text-base-content/80 mt-1 {% if not p.game.down_distance_text %}hidden{% endif %}"
                                          data-down-distance
                                          {% if p.game.down_distance_text %}title="{% if p.game.ball_on %}{{ p.game.down_distance_text }} at {{ p.game.ball_on }}{% else %}{{ p.game.down_distance_text }}{% endif %}"{% endif %}>
@@ -278,6 +302,7 @@
                                             {{ p.game.down_distance_text }}{% if p.game.ball_on %}<span class="text-base-content/50 font-normal"> · {{ p.game.ball_on }}</span>{% endif %}
                                         {% endif %}
                                     </div>
+                                    {% endif %}
                                     <div class="text-xs text-base-content/60 mt-1">{{ p.game.kickoff|eastern_time }}</div>
                                 </div>
                             {% else %}
@@ -290,6 +315,7 @@
                                     {% endif %}
                                 </div>
                             {% endif %}
+                            {% endwith %}
                         {% endif %}
                         
                         <!-- Spread Information -->
@@ -314,20 +340,26 @@
                     <!-- Home Team -->
                     {% team_covered_spread p.game.home_team p.game lg.locked_home_spread as home_covered %}
                     <div data-team-side="home" class="flex items-center gap-2 md:gap-3 p-2 md:p-3 rounded-b-lg md:rounded-r-lg md:rounded-bl-none w-full md:w-auto md:flex-1 {% if p.game.is_final and p.picked_team_id == p.game.home_team.id and p.is_correct %}bg-success/10 ring-4 ring-green-500 z-20{% elif p.game.is_final and p.picked_team_id != p.game.home_team.id and home_covered %}bg-error/10 ring-4 ring-red-500 z-20{% elif p.picked_team_id == p.game.home_team.id %}bg-primary/20 ring-2 ring-primary z-10{% else %}bg-base-200{% endif %}">
-                        {% if p.game.home_team|team_logo_url %}
-                        <img src="{% static p.game.home_team|team_logo_url %}" 
+                        {% with home_logo=p.game.home_team|team_logo_src %}
+                        {% if home_logo %}
+                        <img src="{{ home_logo }}" 
                              alt="{{ p.game.home_team.name }}" 
                              class="team-logo w-10 h-10 md:w-12 md:h-12 object-contain flex-shrink-0" />
                         {% endif %}
+                        {% endwith %}
                         <div class="flex-1 min-w-0" data-team-info>
                             <div class="flex items-center gap-1 mb-1">
-                                {% if team_rankings and p.game.home_team.id in team_rankings %}
+                                {% if p.game.home_seed %}
+                                    <span class="badge badge-neutral badge-xs font-bold mr-1">{{ p.game.home_seed }}</span>
+                                {% elif team_rankings and p.game.home_team.id in team_rankings %}
                                     <span class="badge badge-warning badge-xs font-bold mr-1">#{{ team_rankings|get_item:p.game.home_team.id }}</span>
                                 {% endif %}
                                 <span class="font-bold text-xs md:text-sm leading-tight">{{ p.game.home_team.name }}</span>
+                                {% if is_football %}
                                 <i class="fas fa-football text-warning text-xs {% if p.game.possession != 'home' or p.game.is_final %}hidden{% endif %}"
                                    data-possession-icon="home"
                                    title="Has possession"></i>
+                                {% endif %}
                                 {% if p.game.home_team|team_won_game:p.game %}
                                     <i class="fas fa-trophy text-success text-xs" title="Winner"></i>
                                 {% endif %}
@@ -385,8 +417,8 @@
         <div class="card-body items-center text-center py-16">
             <i class="fas fa-clipboard-list text-6xl text-base-300 mb-4"></i>
             <h2 class="card-title text-2xl mb-2">No Picks Yet</h2>
-            <p class="text-base-content/70 mb-6">You haven't made any picks for this week.</p>
-            <a href="/picks/" class="btn btn-primary">
+            <p class="text-base-content/70 mb-6">You haven't made any picks for this slate yet.</p>
+            <a href="/picks/?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}" class="btn btn-primary">
                 <i class="fas fa-hand-pointer mr-2"></i>
                 Make Your Picks
             </a>
@@ -412,7 +444,7 @@
 <a id="live-week-bar"
    class="live-week-bar flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-base-100/95 border border-base-300 shadow-2xl backdrop-blur-md"
    href="{{ live_standing.standings_url }}"
-   data-endpoint="{% url 'api_live_standing' %}?league_id={{ current_league.id }}"
+   data-endpoint="{% url 'api_live_standing' %}?league_id={{ current_league.id }}{% if current_pool %}&pool_id={{ current_pool.id }}{% endif %}"
    data-live="{% if live_standing.has_live_games %}true{% else %}false{% endif %}"
    title="Projected standings use current scores; official standings use final games only"
    aria-live="polite"
@@ -977,7 +1009,7 @@
     // Initialize the updater
     try {
         const updater = new LiveScoreUpdater({
-        apiEndpoint: '/api/games/',
+        apiEndpoint: '/api/games/{% if current_pool %}?sport={{ current_pool.sport.slug }}{% endif %}',
         
         // Polling intervals (milliseconds)
         livePollInterval: 5000,     // 5 seconds when games are live

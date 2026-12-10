@@ -8,14 +8,46 @@
         <h1 class="text-4xl font-bold bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">
             <i class="fas fa-flag-checkered mr-2"></i>Start New Season
         </h1>
-        <p class="text-base-content/70 mt-2">Deactivate the current season, create a new one, copy league rules, close existing leagues until owners open them, and pull CFBD data.</p>
+        <p class="text-base-content/70 mt-2">Deactivate the current season for a sport, create a new one, copy pool rules, close affected leagues until owners open them, and pull sport data.</p>
     </div>
+
+    {% if sport_seasons %}
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+        {% for item in sport_seasons %}
+        <a href="{% url 'start_new_season' %}?sport={{ item.sport.slug }}"
+           class="card bg-base-100 border-2 {% if selected_sport and item.sport.slug == selected_sport.slug %}border-primary{% else %}border-base-300{% endif %} shadow hover:shadow-md transition">
+            <div class="card-body p-4">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="font-bold flex items-center gap-2">
+                        <i class="fas {{ item.sport.icon }} text-primary"></i>
+                        {{ item.sport.name }}
+                    </div>
+                    {% if item.provider_configured %}
+                    <span class="badge badge-success badge-xs">API Ready</span>
+                    {% else %}
+                    <span class="badge badge-warning badge-xs">No API Key</span>
+                    {% endif %}
+                </div>
+                <div class="text-sm text-base-content/70 mt-1">
+                    {% if item.active_season %}
+                        Active: <strong>{{ item.active_season.year }}</strong>
+                        · Teams: {% if item.active_season.teams_pulled %}Yes{% else %}No{% endif %}
+                        · Games: {% if item.active_season.games_pulled %}Yes{% else %}No{% endif %}
+                    {% else %}
+                        No active season yet
+                    {% endif %}
+                </div>
+            </div>
+        </a>
+        {% endfor %}
+    </div>
+    {% endif %}
 
     {% if active_season %}
     <div class="alert alert-info mb-6">
         <i class="fas fa-calendar-alt"></i>
         <div>
-            <div class="font-bold">Current active season: {{ active_season.name|default:active_season.year }} ({{ active_season.year }})</div>
+            <div class="font-bold">Current active {{ selected_sport.name }} season: {{ active_season.name|default:active_season.year }} ({{ active_season.year }})</div>
             <div class="text-sm">
                 Teams pulled: {% if active_season.teams_pulled %}Yes{% else %}No{% endif %}
                 &middot;
@@ -26,7 +58,7 @@
     {% else %}
     <div class="alert alert-warning mb-6">
         <i class="fas fa-exclamation-triangle"></i>
-        <span>No active season found. Starting a season will create the first active season.</span>
+        <span>No active season found for {{ selected_sport.name }}. Starting a season will create its first active season.</span>
     </div>
     {% endif %}
 
@@ -34,6 +66,19 @@
         <div class="card-body">
             <form method="POST" action="{% url 'start_new_season' %}">
                 {% csrf_token %}
+
+                <div class="form-control mb-4">
+                    <label class="label" for="sport">
+                        <span class="label-text font-semibold">Sport <span class="text-error">*</span></span>
+                    </label>
+                    <select id="sport" name="sport" class="select select-bordered w-full" onchange="window.location.href='{% url 'start_new_season' %}?sport=' + this.value">
+                        {% for sport in sports %}
+                        <option value="{{ sport.slug }}" {% if selected_sport and sport.slug == selected_sport.slug %}selected{% endif %}>
+                            {{ sport.name }} ({{ sport.short_name }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
 
                 <div class="form-control mb-4">
                     <label class="label" for="year">
@@ -50,7 +95,7 @@
                         value="{{ year }}"
                     >
                     <label class="label">
-                        <span class="label-text-alt text-base-content/60">Must be a year that does not already have a season.</span>
+                        <span class="label-text-alt text-base-content/60">Must be a year that does not already have a {{ selected_sport.name }} season.</span>
                     </label>
                 </div>
 
@@ -64,7 +109,7 @@
                         name="name"
                         maxlength="64"
                         class="input input-bordered w-full"
-                        placeholder="e.g. 2026 Season"
+                        placeholder="e.g. {{ year }} {{ selected_sport.short_name }} Season"
                         value="{{ name|default:'' }}"
                     >
                     <label class="label">
@@ -77,8 +122,8 @@
                         <input type="checkbox" name="confirm" class="checkbox checkbox-primary" required>
                         <span class="label-text">
                             I understand this will deactivate
-                            {% if active_season %}the {{ active_season.year }} season{% else %}any currently active season{% endif %}
-                            for <strong>all leagues</strong>, close those leagues until owners open them for the new year, and start a CFBD data pull.
+                            {% if active_season %}the {{ active_season.year }} {{ selected_sport.name }} season{% else %}any currently active {{ selected_sport.name }} season{% endif %},
+                            copy rules for {{ selected_sport.name }} pools, and start a {{ selected_sport.data_provider|upper }} data pull.
                         </span>
                     </label>
                 </div>

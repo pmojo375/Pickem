@@ -462,6 +462,7 @@ SOCIALACCOUNT_PROVIDERS = {
 
 # External API keys
 CFBD_API_KEY = os.getenv('CFBD_API_KEY', '')
+CBBD_API_KEY = os.getenv('CBBD_API_KEY', '')
 
 # PostHog product analytics (project API key is safe to expose in frontend JS)
 POSTHOG_API_KEY = os.getenv(
@@ -543,6 +544,8 @@ else:
 # ESPN API Configuration
 ESPN_API_BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/football/college-football"
 ESPN_SCOREBOARD_URL = f"{ESPN_API_BASE_URL}/scoreboard"
+ESPN_WEB_SCOREBOARD_URL_TEMPLATE = "https://site.web.api.espn.com/apis/site/v2/sports/{sport_path}/scoreboard"
+ESPN_API_SCOREBOARD_URL_TEMPLATE = "https://site.api.espn.com/apis/site/v2/sports/{sport_path}/scoreboard"
 ESPN_API_TIMEOUT = 20  # seconds
 
 

@@ -1,0 +1,198 @@
+{% extends "cfb/base.html" %}
+
+{% block title %}Bracket Settings - {{ current_pool.display_name }} | BigPicks{% endblock %}
+
+{% block content %}
+<div class="max-w-5xl mx-auto">
+    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+        <div>
+            <h1 class="text-3xl md:text-4xl font-bold flex items-center gap-2">
+                <i class="fas fa-cog text-primary"></i>
+                <span>Bracket Challenge Settings</span>
+            </h1>
+            <p class="text-sm text-base-content/70 mt-1">{{ current_league.name }} · {{ current_pool.display_name }}</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            {% if manageable_leagues.count > 1 %}
+            <select class="select select-bordered select-primary select-sm" data-league-selector>
+                {% for lg in manageable_leagues %}
+                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            {% if league_pools|length > 1 %}
+            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                {% for p in league_pools %}
+                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm">
+                <i class="fas fa-sitemap mr-1"></i>View Bracket
+            </a>
+        </div>
+    </div>
+
+    {% if not active_season %}
+    <div class="alert alert-warning mb-6">
+        <i class="fas fa-exclamation-triangle"></i>
+        <span>
+            No active {{ current_pool.sport.name }} season found.
+            {% if request.user.is_staff %}
+            <a href="{% url 'start_new_season' %}?sport={{ current_pool.sport.slug }}" class="link font-semibold">Start a new {{ current_pool.sport.short_name }} season</a> first.
+            {% endif %}
+        </span>
+    </div>
+    {% else %}
+
+    <!-- Tournament Sync Card -->
+    <div class="card bg-base-100 shadow-xl mb-6">
+        <div class="card-body flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+                <h2 class="card-title text-xl"><i class="fas fa-sync text-secondary mr-1"></i>63-Game Bracket Tree ({{ active_season.year }})</h2>
+                <p class="text-sm text-base-content/70">
+                    {{ slots_count }} bracket slots · {{ r64_populated }}/32 Round of 64 matchups populated · {{ entries_count }} submitted bracket{{ entries_count|pluralize }}.
+                    {% if lock_time %}<br>Current lock time: <strong>{{ lock_time|date:"M j, Y g:i A T" }}</strong>{% endif %}
+                </p>
+            </div>
+            <form method="post" action="{% url 'bracket_sync_tree' current_pool.id %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-secondary">
+                    <i class="fas fa-sync mr-2"></i>Sync Bracket &amp; Re-Score
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Rules Configuration Form -->
+    <form method="post" action="{% url 'bracket_save_rules' current_pool.id %}" class="card bg-base-100 shadow-xl">
+        <div class="card-body space-y-6">
+            {% csrf_token %}
+            <div>
+                <h2 class="card-title text-xl mb-3"><i class="fas fa-list-ol text-primary mr-1"></i>Points Per Round</h2>
+                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Round of 64</span></label>
+                        <input type="number" name="points_round_64" min="0" value="{{ rules.points_round_64 }}" class="input input-bordered input-sm" />
+                    </div>
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Round of 32</span></label>
+                        <input type="number" name="points_round_32" min="0" value="{{ rules.points_round_32 }}" class="input input-bordered input-sm" />
+                    </div>
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Sweet 16</span></label>
+                        <input type="number" name="points_sweet_16" min="0" value="{{ rules.points_sweet_16 }}" class="input input-bordered input-sm" />
+                    </div>
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Elite 8</span></label>
+                        <input type="number" name="points_elite_8" min="0" value="{{ rules.points_elite_8 }}" class="input input-bordered input-sm" />
+                    </div>
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Final Four</span></label>
+                        <input type="number" name="points_final_four" min="0" value="{{ rules.points_final_four }}" class="input input-bordered input-sm" />
+                    </div>
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Championship</span></label>
+                        <input type="number" name="points_championship" min="0" value="{{ rules.points_championship }}" class="input input-bordered input-sm" />
+                    </div>
+                </div>
+            </div>
+
+            <div class="divider my-0"></div>
+
+            <!-- ATS & Upset Bonus -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div class="space-y-3">
+                    <h3 class="font-bold text-lg"><i class="fas fa-chart-line text-info mr-1"></i>Against the Spread (ATS)</h3>
+                    <label class="label cursor-pointer justify-start gap-3">
+                        <input type="checkbox" name="against_the_spread_enabled" class="checkbox checkbox-primary" {% if rules.against_the_spread_enabled %}checked{% endif %} />
+                        <div>
+                            <div class="font-semibold text-sm">Enable ATS Scoring</div>
+                            <div class="text-xs text-base-content/60">Lock spreads per round as matchups are set; falls back to straight-up if no line is posted.</div>
+                        </div>
+                    </label>
+                    <label class="label cursor-pointer justify-start gap-3">
+                        <input type="checkbox" name="force_hooks" class="checkbox checkbox-secondary" {% if rules.force_hooks %}checked{% endif %} />
+                        <div>
+                            <div class="font-semibold text-sm">Force Hooks (.5 Spreads)</div>
+                            <div class="text-xs text-base-content/60">Convert whole-number spreads to half-point spreads to avoid pushes.</div>
+                        </div>
+                    </label>
+                </div>
+
+                <div class="space-y-3">
+                    <h3 class="font-bold text-lg"><i class="fas fa-bolt text-warning mr-1"></i>Upset Bonus Points</h3>
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Upset Bonus Mode</span></label>
+                        <select name="upset_bonus_mode" class="select select-bordered select-sm">
+                            <option value="none" {% if rules.upset_bonus_mode == 'none' %}selected{% endif %}>Off</option>
+                            <option value="flat" {% if rules.upset_bonus_mode == 'flat' %}selected{% endif %}>Flat Bonus per Upset</option>
+                            <option value="seed_diff" {% if rules.upset_bonus_mode == 'seed_diff' %}selected{% endif %}>Seed Difference (Winner Seed − Loser Seed)</option>
+                        </select>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div class="form-control">
+                            <label class="label py-1"><span class="label-text text-xs font-semibold">Flat Bonus Pts</span></label>
+                            <input type="number" name="upset_bonus_points" min="0" value="{{ rules.upset_bonus_points }}" class="input input-bordered input-sm" />
+                        </div>
+                        <div class="form-control">
+                            <label class="label py-1"><span class="label-text text-xs font-semibold">Seed Diff Multiplier</span></label>
+                            <input type="number" name="upset_seed_multiplier" min="1" value="{{ rules.upset_seed_multiplier }}" class="input input-bordered input-sm" />
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="divider my-0"></div>
+
+            <!-- Tiebreaker, Entries, Lock & Payouts -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="form-control">
+                    <label class="label cursor-pointer justify-start gap-3">
+                        <input type="checkbox" name="tiebreaker_enabled" class="checkbox checkbox-primary" {% if rules.tiebreaker_enabled %}checked{% endif %} />
+                        <div>
+                            <div class="font-semibold text-sm">Championship Total Points Tiebreaker</div>
+                            <div class="text-xs text-base-content/60">Closest guess to combined final score wins ties.</div>
+                        </div>
+                    </label>
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Max Brackets per Member</span></label>
+                    <input type="number" name="max_entries_per_user" min="1" max="10" value="{{ rules.max_entries_per_user }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Custom Lock Time (Optional, ET)</span></label>
+                    <input type="datetime-local" name="lock_at" value="{% if rules.lock_at %}{{ rules.lock_at|date:'Y-m-d\TH:i' }}{% endif %}" class="input input-bordered input-sm" />
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2">
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Entry Fee ($)</span></label>
+                    <input type="number" step="0.01" min="0" name="entry_fee" value="{{ rules.entry_fee }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">1st Place (%)</span></label>
+                    <input type="number" min="0" max="100" name="payout_place_1" value="{{ payout_place_1 }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">2nd Place (%)</span></label>
+                    <input type="number" min="0" max="100" name="payout_place_2" value="{{ payout_place_2 }}" class="input input-bordered input-sm" />
+                </div>
+                <div class="form-control">
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">3rd Place (%)</span></label>
+                    <input type="number" min="0" max="100" name="payout_place_3" value="{{ payout_place_3 }}" class="input input-bordered input-sm" />
+                </div>
+            </div>
+
+            <div class="card-actions justify-end pt-2">
+                <button type="submit" class="btn btn-primary">
+                    <i class="fas fa-save mr-2"></i>Save Bracket Rules
+                </button>
+            </div>
+        </div>
+    </form>
+    {% endif %}
+</div>
+{% endblock %}

@@ -5,7 +5,7 @@ This is useful when game times are announced or rescheduled during the season.
 from datetime import datetime
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
-from cfb.models import Season, Game, Week, Team
+from cfb.models import Season, Game, Period, Team
 from cfb.services.cfbd_api import get_cfbd_client
 import logging
 
@@ -51,7 +51,7 @@ class Command(BaseCommand):
 
         # Verify season exists
         try:
-            season = Season.objects.get(year=year)
+            season = Season.objects.get(sport__slug='cfb', year=year)
         except Season.DoesNotExist:
             raise CommandError(f'Season {year} does not exist. Run initialize_season first.')
 
@@ -130,17 +130,17 @@ class Command(BaseCommand):
                 stats['not_found'] += 1
                 continue
 
-            # Get week object
+            # Get period object
             try:
-                week_obj = Week.objects.get(
+                week_obj = Period.objects.get(
                     season=season,
                     number=week_number,
                     season_type=season_type
                 )
-            except Week.DoesNotExist:
+            except Period.DoesNotExist:
                 self.stdout.write(
                     self.style.WARNING(
-                        f"  ⚠ Week {week_number} not found for {year} {season_type}"
+                        f"  ⚠ Period {week_number} not found for {year} {season_type}"
                     )
                 )
                 stats['not_found'] += 1
@@ -151,7 +151,7 @@ class Command(BaseCommand):
                 season=season,
                 home_team=home_team,
                 away_team=away_team,
-                week=week_obj
+                period=week_obj
             ).first()
 
             if not game and game_id:
@@ -166,7 +166,7 @@ class Command(BaseCommand):
                     game = Game.objects.create(
                         season=season,
                         external_id=str(game_id) if game_id else None,
-                        week=week_obj,
+                        period=week_obj,
                         season_type=season_type,
                         home_team=home_team,
                         away_team=away_team,

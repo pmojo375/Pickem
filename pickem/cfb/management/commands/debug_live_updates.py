@@ -10,16 +10,25 @@ from cfb.models import Game, Season
 class Command(BaseCommand):
     help = 'Debug live score updates'
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
+        )
+
     def handle(self, *args, **options):
-        self.stdout.write(self.style.HTTP_INFO('=== Live Updates Debugging ===\n'))
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
+        self.stdout.write(self.style.HTTP_INFO(f'=== Live Updates Debugging ({sport_slug}) ===\n'))
 
         # 1. Check active season
         self.stdout.write('1. Checking active season...')
-        active_season = Season.objects.filter(is_active=True).first()
+        active_season = Season.get_active(sport=sport_slug)
         if active_season:
-            self.stdout.write(self.style.SUCCESS(f'   Active season: {active_season.year} - {active_season.name}'))
+            self.stdout.write(self.style.SUCCESS(f'   Active season: {active_season.sport.short_name} {active_season.year} - {active_season.name}'))
         else:
-            self.stdout.write(self.style.ERROR('   No active season found!'))
+            self.stdout.write(self.style.ERROR(f'   No active season found for {sport_slug}!'))
             self.stdout.write('   Fix: Create an active season in Django admin or shell')
             return
 
@@ -30,7 +39,7 @@ class Command(BaseCommand):
 
         if total_games == 0:
             self.stdout.write(self.style.WARNING('   No games in database!'))
-            self.stdout.write('   Fix: Run sync_espn_games to import games')
+            self.stdout.write(f'   Fix: Run initialize_season {active_season.year} --sport {sport_slug}')
             return
 
         # 3. Check games with external_id
@@ -52,15 +61,16 @@ class Command(BaseCommand):
             season=active_season,
             kickoff__gte=yesterday,
             kickoff__lte=tomorrow
-        ).order_by('kickoff')
+        ).select_related('home_team', 'away_team', 'season__sport').order_by('kickoff')
 
         self.stdout.write(f'   Games in window ({yesterday.date()} to {tomorrow.date()}): {recent_games.count()}')
 
         if recent_games.exists():
             self.stdout.write('   Recent games:')
             for game in recent_games[:5]:
+                period_label = game.display_period
                 status = 'FINAL' if game.is_final else (
-                    f'Q{game.quarter} {game.clock}' if game.quarter else 'Not Started'
+                    f'{period_label} {game.clock}' if period_label else 'Not Started'
                 )
                 self.stdout.write(
                     f'     • {game.id}: {game.away_team.name} @ {game.home_team.name}'
@@ -88,7 +98,7 @@ class Command(BaseCommand):
         ).exclude(
             home_score__isnull=True,
             away_score__isnull=True
-        )
+        ).select_related('home_team', 'away_team', 'season__sport')
 
         self.stdout.write(f'   Live games: {live_games.count()}')
 
@@ -98,7 +108,7 @@ class Command(BaseCommand):
                     f'     - {game.away_team.abbreviation or game.away_team.name[:4]} '
                     f'{game.away_score or 0} @ '
                     f'{game.home_team.abbreviation or game.home_team.name[:4]} '
-                    f'{game.home_score or 0} - Q{game.quarter or 0}'
+                    f'{game.home_score or 0} - {game.display_period or "Live"}'
                 )
 
         # 6. Test API endpoint

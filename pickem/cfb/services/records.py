@@ -19,44 +19,38 @@ def _home_spread_for_ats(game):
     return None
 
 
-def update_team_records(season_year, dry_run=False):
+def _get_season(season_year, sport_slug="cfb"):
+    if isinstance(season_year, Season):
+        return season_year
+    qs = Season.objects.filter(year=season_year)
+    if sport_slug:
+        season = qs.filter(sport__slug=sport_slug).first()
+        if season:
+            return season
+    season = qs.first()
+    if not season:
+        raise Season.DoesNotExist(f"Season {season_year} ({sport_slug}) does not exist")
+    return season
+
+
+def update_team_records(season_year, dry_run=False, sport_slug="cfb"):
     """
     Update team win/loss and ATS records based on completed games for a given season.
-    
-    Args:
-        season_year (int): The year of the season to update records for
-        dry_run (bool): If True, calculate changes without applying them
-        
-    Returns:
-        dict: Summary of the update operation containing:
-            - games_processed (int): Number of games processed for W-L
-            - ats_games_processed (int): Number of games processed for ATS
-            - teams_updated (int): Number of teams that had records updated
-            - wins_to_add / losses_to_add (dict): Team ID -> count
-            - ats_wins_to_add / ats_losses_to_add / ats_pushes_to_add (dict)
-            - updated_teams (set): Set of team IDs that were updated
-            
-    Raises:
-        Season.DoesNotExist: If the specified season doesn't exist
-        ValueError: If no teams found for the season
     """
-    try:
-        season = Season.objects.get(year=season_year)
-    except Season.DoesNotExist:
-        raise Season.DoesNotExist(f'Season {season_year} does not exist')
+    season = _get_season(season_year, sport_slug=sport_slug)
 
     teams = Team.objects.filter(season=season)
     team_count = teams.count()
 
     if team_count == 0:
-        raise ValueError(f'No teams found for season {season_year}')
+        raise ValueError(f"No teams found for season {season.year} ({season.sport.slug})")
 
     completed_games = Game.objects.filter(
         season=season,
         is_final=True,
         home_score__isnull=False,
-        away_score__isnull=False
-    ).select_related('home_team', 'away_team')
+        away_score__isnull=False,
+    ).select_related("home_team", "away_team")
 
     completed_game_count = completed_games.count()
 
@@ -107,23 +101,24 @@ def update_team_records(season_year, dry_run=False):
         ats_games_processed += 1
 
     result = {
-        'games_processed': games_processed,
-        'ats_games_processed': ats_games_processed,
-        'teams_updated': len(updated_teams),
-        'wins_to_add': dict(wins_to_add),
-        'losses_to_add': dict(losses_to_add),
-        'ats_wins_to_add': dict(ats_wins_to_add),
-        'ats_losses_to_add': dict(ats_losses_to_add),
-        'ats_pushes_to_add': dict(ats_pushes_to_add),
-        'updated_teams': updated_teams,
-        'dry_run': dry_run,
+        "games_processed": games_processed,
+        "ats_games_processed": ats_games_processed,
+        "teams_updated": len(updated_teams),
+        "wins_to_add": dict(wins_to_add),
+        "losses_to_add": dict(losses_to_add),
+        "ats_wins_to_add": dict(ats_wins_to_add),
+        "ats_losses_to_add": dict(ats_losses_to_add),
+        "ats_pushes_to_add": dict(ats_pushes_to_add),
+        "updated_teams": updated_teams,
+        "dry_run": dry_run,
     }
 
     if dry_run:
         logger.info(
-            "DRY RUN team records %s: %s W-L, %s ATS, %s teams "
+            "DRY RUN team records %s (%s): %s W-L, %s ATS, %s teams "
             "(of %s teams / %s completed games)",
-            season_year,
+            season.year,
+            season.sport.slug,
             games_processed,
             ats_games_processed,
             len(updated_teams),
@@ -132,8 +127,6 @@ def update_team_records(season_year, dry_run=False):
         )
         return result
 
-    # Reset + write must share one transaction so concurrent workers cannot
-    # interleave resets and leave teams partially updated / deadlocked.
     with transaction.atomic():
         teams.update(
             record_wins=0,
@@ -152,8 +145,9 @@ def update_team_records(season_year, dry_run=False):
             )
 
     logger.info(
-        "Updated team records for season %s: %s W-L, %s ATS, %s teams",
-        season_year,
+        "Updated team records for season %s (%s): %s W-L, %s ATS, %s teams",
+        season.year,
+        season.sport.slug,
         games_processed,
         ats_games_processed,
         len(updated_teams),
@@ -161,20 +155,9 @@ def update_team_records(season_year, dry_run=False):
     return result
 
 
-def get_team_record_summary(season_year, limit=10):
+def get_team_record_summary(season_year, limit=10, sport_slug="cfb"):
     """
     Get a summary of team records for a given season.
-    
-    Args:
-        season_year (int): The year of the season to get records for
-        limit (int): Maximum number of teams to return (ordered by wins)
-        
-    Returns:
-        list: List of team objects with their records, ordered by wins descending
     """
-    try:
-        season = Season.objects.get(year=season_year)
-    except Season.DoesNotExist:
-        raise Season.DoesNotExist(f'Season {season_year} does not exist')
-    
-    return Team.objects.filter(season=season).order_by('-record_wins')[:limit]
+    season = _get_season(season_year, sport_slug=sport_slug)
+    return Team.objects.filter(season=season).order_by("-record_wins")[:limit]

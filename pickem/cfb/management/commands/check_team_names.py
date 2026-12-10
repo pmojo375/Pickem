@@ -20,15 +20,22 @@ class Command(BaseCommand):
             type=str,
             help='Search for teams containing this term',
         )
+        parser.add_argument(
+            '--sport',
+            type=str,
+            default='cfb',
+            help='Sport slug (default: cfb)',
+        )
 
     def handle(self, *args, **options):
         season_year = options['season']
         search_term = options['search']
+        sport_slug = (options['sport'] or 'cfb').strip().lower()
 
         try:
-            season = Season.objects.get(year=season_year)
+            season = Season.objects.get(sport__slug=sport_slug, year=season_year)
         except Season.DoesNotExist:
-            self.stdout.write(self.style.ERROR(f'Season {season_year} not found'))
+            self.stdout.write(self.style.ERROR(f'Season {sport_slug} {season_year} not found'))
             return
 
         if search_term:

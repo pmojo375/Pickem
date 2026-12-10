@@ -1,121 +1,149 @@
 from datetime import datetime
-from typing import Tuple, Optional
+from typing import Optional, Tuple, Union
+
 from django.utils import timezone
-from ..models import League, LeagueGame, Season, Week
+
+from ..models import League, LeagueGame, Period, Pool, Season, Sport
 
 
-def get_current_week(season: Optional[Season] = None, now: Optional[datetime] = None) -> Optional[Week]:
+def _resolve_season(season: Optional[Season], sport: Optional[Union[Sport, str]] = None) -> Optional[Season]:
+    if season is not None:
+        return season
+    return Season.get_active(sport=sport)
+
+
+def get_current_period(
+    season: Optional[Season] = None,
+    now: Optional[datetime] = None,
+    sport: Optional[Union[Sport, str]] = None,
+) -> Optional[Period]:
     """
-    Get the Week that actually contains `now` on the calendar.
+    Get the Period that actually contains `now` on the calendar.
 
     Background jobs (spreads, rankings, stats) must use this so they do not
-    treat a future week as current before it starts.
+    treat a future period as current before it starts.
     """
     now = now or timezone.now()
-
-    if season is None:
-        season = Season.objects.filter(is_active=True).first()
-
+    season = _resolve_season(season, sport=sport)
     if not season:
         return None
 
-    current_date = now.date()
+    local_today = timezone.localtime(now).date()
 
-    # Prefer a week whose start_date is today (handles adjacent-week overlap)
-    week = Week.objects.filter(
-        season=season,
-        start_date=current_date
-    ).first()
-
-    if not week:
-        week = Week.objects.filter(
+    # Prefer a period whose start_at falls on today (handles adjacent-period overlap)
+    matching = list(
+        Period.objects.filter(
             season=season,
-            start_date__lte=current_date,
-            end_date__gte=current_date
-        ).exclude(start_date=current_date).first()
+            start_at__lte=now,
+            end_at__gte=now,
+        ).order_by("-start_at", "number")
+    )
+    if not matching:
+        return None
 
-    return week
+    for period in matching:
+        if timezone.localtime(period.start_at).date() == local_today:
+            return period
+    return matching[-1]
 
 
-def get_display_week(season: Optional[Season] = None, now: Optional[datetime] = None) -> Optional[Week]:
+def get_display_period(
+    season: Optional[Season] = None,
+    now: Optional[datetime] = None,
+    sport: Optional[Union[Sport, str]] = None,
+) -> Optional[Period]:
     """
-    Week to show in Settings/Picks.
+    Period to show in Settings/Picks.
 
-    Same as get_current_week during the season; before week 1, returns the next
-    upcoming week so the UI is not empty.
+    Same as get_current_period during the season; before period 1, returns the
+    next upcoming period so the UI is not empty.
     """
-    week = get_current_week(season=season, now=now)
-    if week:
-        return week
-
     now = now or timezone.now()
-    if season is None:
-        season = Season.objects.filter(is_active=True).first()
+    season = _resolve_season(season, sport=sport)
     if not season:
         return None
+
+    period = get_current_period(season=season, now=now)
+    if period:
+        return period
 
     return (
-        Week.objects.filter(season=season, start_date__gt=now.date())
-        .order_by("start_date")
+        Period.objects.filter(season=season, start_at__gt=now)
+        .order_by("start_at", "number")
         .first()
     )
 
 
-def get_live_week(league: League, now: Optional[datetime] = None) -> Optional[Week]:
-    """Keep the prior week's slate visible until this league's first kickoff.
+def get_live_period(
+    pool_or_league: Optional[Union[Pool, League]],
+    now: Optional[datetime] = None,
+    season: Optional[Season] = None,
+) -> Optional[Period]:
+    """Keep the prior period's slate visible until this pool's first game starts.
 
-    Use the same calendar windows as the live page, rather than provider week
-    numbers. Once a current-week game has kicked off, stay on that week even
+    Uses the same timestamp windows as the live page, rather than provider
+    numbers. Once a current-period game has started, stay on that period even
     between games or after all games are final. Picks/Settings remain unchanged.
     """
     now = now or timezone.now()
-    week = get_display_week(now=now)
-    if week is None or league is None:
-        return week
 
-    games = LeagueGame.objects.filter(
-        league=league, is_active=True, game__season=week.season
-    )
-    start, end = get_week_datetime_range(week)
+    pool: Optional[Pool] = None
+    if isinstance(pool_or_league, Pool):
+        pool = pool_or_league
+        sport = pool.sport
+    elif isinstance(pool_or_league, League):
+        pool = pool_or_league.get_default_pool(create=False)
+        sport = pool.sport if pool else None
+    else:
+        sport = None
+
+    resolved_season = _resolve_season(season, sport=sport)
+    period = get_display_period(season=resolved_season, now=now)
+    if period is None or pool_or_league is None:
+        return period
+
+    if pool is not None:
+        games = LeagueGame.objects.filter(
+            pool=pool, is_active=True, game__season=period.season
+        )
+    else:
+        games = LeagueGame.objects.filter(
+            league=pool_or_league, is_active=True, game__season=period.season
+        )
+
+    start, end = get_period_datetime_range(period)
     if games.filter(
         game__kickoff__range=(start, end), game__kickoff__lte=now
     ).exists():
-        return week
+        return period
 
-    previous_week = (
-        Week.objects.filter(season=week.season, start_date__lt=week.start_date)
-        .order_by('-start_date', '-pk')
+    previous_period = (
+        Period.objects.filter(season=period.season, start_at__lt=period.start_at)
+        .order_by("-start_at", "-pk")
         .first()
     )
-    if previous_week:
-        start, end = get_week_datetime_range(previous_week)
+    if previous_period:
+        start, end = get_period_datetime_range(previous_period)
         if games.filter(
             game__kickoff__range=(start, end), game__kickoff__lte=now
         ).exists():
-            return previous_week
-    return week
+            return previous_period
+    return period
 
 
-def get_week_datetime_range(week: Week) -> Tuple[datetime, datetime]:
-    """
-    Convert a Week model's start_date and end_date to timezone-aware datetimes.
-    
-    Args:
-        week: Week object with start_date and end_date
-    
-    Returns:
-        Tuple of (start_datetime, end_datetime) as timezone-aware datetimes
-    """
-    # Convert dates to datetimes
-    # Start at midnight on the start date
-    start = datetime.combine(week.start_date, datetime.min.time())
-    # End at 23:59:59 on the end date
-    end = datetime.combine(week.end_date, datetime.max.time())
-    
-    # Make timezone-aware
+def get_period_datetime_range(period: Period) -> Tuple[datetime, datetime]:
+    """Return a Period's timezone-aware (start_at, end_at) timestamp bounds."""
+    start = period.start_at
+    end = period.end_at
     if timezone.is_naive(start):
         start = timezone.make_aware(start)
     if timezone.is_naive(end):
         end = timezone.make_aware(end)
-    
     return start, end
+
+
+# Backwards-compatible aliases
+get_current_week = get_current_period
+get_display_week = get_display_period
+get_live_week = get_live_period
+get_week_datetime_range = get_period_datetime_range

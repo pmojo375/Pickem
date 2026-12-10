@@ -49,7 +49,7 @@ class ChampionshipRepairTests(TestCase):
         reverse_spread_sides(line)
         self.assertEqual((line["home_spread"], line["home_spread_open"]), (-14, -13))
 
-    @patch("cfb.tasks.get_cfbd_client")
+    @patch("cfb.services.sports.cfbd.get_cfbd_client")
     def test_schedule_refresh_cannot_undo_home_team_correction(self, client):
         season = Season.objects.create(year=2026, teams_pulled=True)
         now = timezone.now()
@@ -64,7 +64,7 @@ class ChampionshipRepairTests(TestCase):
             "id": 401869534, "homeTeam": "UCLA", "awayTeam": "Indiana", "week": 14,
             "homePoints": 21, "awayPoints": 31, "completed": True, "startDate": now.isoformat(),
         }]
-        with self.assertLogs("cfb.tasks", level="WARNING") as messages:
+        with self.assertLogs("cfb.services.sports.sync", level="WARNING") as messages:
             pull_season_games(season_year=2026, force=True)
         self.assertTrue(any("reversed home/away" in message for message in messages.output))
         game.refresh_from_db()
