@@ -41,10 +41,14 @@ NCAA_ROUND_PATTERNS: List[Tuple[re.Pattern, int, str]] = [
     (re.compile(r"\bsweet 16\b|\bregional semifinal", re.I), 4, "Sweet 16"),
     (re.compile(r"\belite 8\b|\belite eight\b|\bregional final", re.I), 5, "Elite 8"),
     (re.compile(r"\bfinal four\b|\bnational semifinal", re.I), 6, "Final Four"),
-    (re.compile(r"\bnational championship\b|\bchampionship\b", re.I), 7, "Championship"),
+    (re.compile(r"\bnational championship\b|\bchampionship game\b|\btitle game\b", re.I), 7, "Championship"),
 ]
 
-NCAA_REGION_RE = re.compile(r"\b(East|West|South|Midwest)\s+Region\b", re.I)
+NCAA_TITLE_PREFIX_RE = re.compile(r"ncaa\s+men'?s\s+basketball\s+championship", re.I)
+NCAA_REGION_RE = re.compile(
+    r"\b(East|West|South|Midwest)\s+Region(?:al)?\b|(?:^|[-–—]\s*)(East|West|South|Midwest)(?:\s*[-–—]|$)",
+    re.I,
+)
 
 
 def parse_tournament_metadata(tournament: str, game_notes: str) -> Tuple[Optional[int], str, str]:
@@ -66,9 +70,14 @@ def parse_tournament_metadata(tournament: str, game_notes: str) -> Tuple[Optiona
                 round_num = num
                 round_name = label
                 break
+        if round_num is None:
+            cleaned = NCAA_TITLE_PREFIX_RE.sub("", notes).strip(" -–—")
+            if cleaned and re.search(r"\bchampionship\b", cleaned, re.I):
+                round_num = 7
+                round_name = "Championship"
         region_match = NCAA_REGION_RE.search(notes)
         if region_match:
-            region = region_match.group(1).title()
+            region = (region_match.group(1) or region_match.group(2) or "").title()
 
     return round_num, round_name, region
 

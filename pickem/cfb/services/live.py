@@ -294,6 +294,14 @@ def _apply_event_to_game(game: Game, event: dict) -> bool:
     return True
 
 
+def _is_simulation_game(game: Game) -> bool:
+    if (game.sport_data or {}).get("simulation"):
+        return True
+    if game.external_id and str(game.external_id).startswith("sim-"):
+        return True
+    return False
+
+
 def fetch_single_game_score(game: Game) -> bool:
     """
     Fetch score for a single game from ESPN API (using the game's sport endpoint).
@@ -301,7 +309,7 @@ def fetch_single_game_score(game: Game) -> bool:
 
     Returns True if the game was updated, False otherwise.
     """
-    if not game.external_id:
+    if not game.external_id or _is_simulation_game(game):
         return False
 
     try:
@@ -365,7 +373,7 @@ def fetch_and_store_live_scores(sport: Optional[Sport | str] = None) -> int:
     if active_seasons:
         games_qs = games_qs.filter(season__in=active_seasons)
 
-    games = list(games_qs)
+    games = [g for g in games_qs if not _is_simulation_game(g)]
     if not games:
         return 0
 

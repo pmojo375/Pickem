@@ -159,10 +159,19 @@ def _ats_winner_team_id(
     return None, True  # Push
 
 
-def ensure_bracket_tree(season: Season) -> Dict[str, BracketSlot]:
+def ensure_bracket_tree(
+    season: Season,
+    *,
+    ff_pairings: Optional[Dict[str, Tuple[str, str]]] = None,
+) -> Dict[str, BracketSlot]:
     """
     Ensure all 63 BracketSlot rows exist and are wired via next_slot/next_slot_side
     for `season`. Safe to call repeatedly (idempotent).
+
+    `ff_pairings` optionally maps `"FF-1"` and `"FF-2"` to `(top_region, bottom_region)`
+    tuples (e.g. `{"FF-1": ("East", "Midwest"), "FF-2": ("South", "West")}`) to match
+    a specific tournament year's rotated Final Four matchups. When omitted, any
+    already-configured E8 -> FF wiring is preserved.
     """
     existing = {
         s.slot_code: s
@@ -195,23 +204,31 @@ def ensure_bracket_tree(season: Season) -> Dict[str, BracketSlot]:
         "South": (ff2, BracketSlot.SIDE_TOP),
         "Midwest": (ff2, BracketSlot.SIDE_BOTTOM),
     }
+    if ff_pairings:
+        ff_slots_map = {"FF-1": ff1, "FF-2": ff2}
+        for ff_code, pair in ff_pairings.items():
+            target_ff = ff_slots_map.get(ff_code)
+            if target_ff and len(pair) == 2:
+                region_ff_target[pair[0]] = (target_ff, BracketSlot.SIDE_TOP)
+                region_ff_target[pair[1]] = (target_ff, BracketSlot.SIDE_BOTTOM)
 
-    wire_updates: List[Tuple[BracketSlot, BracketSlot, str]] = [
-        (ff1, champ, BracketSlot.SIDE_TOP),
-        (ff2, champ, BracketSlot.SIDE_BOTTOM),
+    wire_updates: List[Tuple[BracketSlot, BracketSlot, str, bool]] = [
+        (ff1, champ, BracketSlot.SIDE_TOP, True),
+        (ff2, champ, BracketSlot.SIDE_BOTTOM, True),
     ]
 
     for region_name, prefix in STANDARD_REGIONS:
         e8 = _get_or_create(f"{prefix}-E8-1", 4, region_name, 1)
         ff_slot, ff_side = region_ff_target[region_name]
-        wire_updates.append((e8, ff_slot, ff_side))
+        # Only overwrite existing E8 -> FF wiring when explicit ff_pairings are passed
+        wire_updates.append((e8, ff_slot, ff_side, bool(ff_pairings)))
 
         s16_slots = [
             _get_or_create(f"{prefix}-S16-1", 3, region_name, 1),
             _get_or_create(f"{prefix}-S16-2", 3, region_name, 2),
         ]
-        wire_updates.append((s16_slots[0], e8, BracketSlot.SIDE_TOP))
-        wire_updates.append((s16_slots[1], e8, BracketSlot.SIDE_BOTTOM))
+        wire_updates.append((s16_slots[0], e8, BracketSlot.SIDE_TOP, True))
+        wire_updates.append((s16_slots[1], e8, BracketSlot.SIDE_BOTTOM, True))
 
         r32_slots = []
         for idx in range(1, 5):
@@ -219,15 +236,17 @@ def ensure_bracket_tree(season: Season) -> Dict[str, BracketSlot]:
             r32_slots.append(r32)
             parent = s16_slots[(idx - 1) // 2]
             side = BracketSlot.SIDE_TOP if idx % 2 == 1 else BracketSlot.SIDE_BOTTOM
-            wire_updates.append((r32, parent, side))
+            wire_updates.append((r32, parent, side, True))
 
         for idx in range(1, 9):
             r64 = _get_or_create(f"{prefix}-R64-{idx}", 1, region_name, idx)
             parent = r32_slots[(idx - 1) // 2]
             side = BracketSlot.SIDE_TOP if idx % 2 == 1 else BracketSlot.SIDE_BOTTOM
-            wire_updates.append((r64, parent, side))
+            wire_updates.append((r64, parent, side, True))
 
-    for slot, target, side in wire_updates:
+    for slot, target, side, force_wire in wire_updates:
+        if not force_wire and slot.next_slot_id is not None:
+            continue
         if slot.next_slot_id != target.pk or slot.next_slot_side != side:
             slot.next_slot = target
             slot.next_slot_side = side
@@ -944,6 +963,16 @@ def build_bracket_display_context(
         1 for s in slots if s.round_number == 1 and s.top_team_id and s.bottom_team_id
     )
 
+    ff_regions = {
+        ("FF-1", BracketSlot.SIDE_TOP): "East",
+        ("FF-1", BracketSlot.SIDE_BOTTOM): "West",
+        ("FF-2", BracketSlot.SIDE_TOP): "South",
+        ("FF-2", BracketSlot.SIDE_BOTTOM): "Midwest",
+    }
+    for slot in slots:
+        if slot.round_number == 4 and slot.region and slot.next_slot and slot.next_slot.slot_code in ("FF-1", "FF-2"):
+            ff_regions[(slot.next_slot.slot_code, slot.next_slot_side)] = slot.region
+
     return {
         "slots_payload": slots_payload,
         "regions": [
@@ -964,6 +993,10 @@ def build_bracket_display_context(
         ],
         "final_four_slots": final_four_slots,
         "championship_slot": champ_slot_data,
+        "ff1_top_region": ff_regions[("FF-1", BracketSlot.SIDE_TOP)],
+        "ff1_bottom_region": ff_regions[("FF-1", BracketSlot.SIDE_BOTTOM)],
+        "ff2_top_region": ff_regions[("FF-2", BracketSlot.SIDE_TOP)],
+        "ff2_bottom_region": ff_regions[("FF-2", BracketSlot.SIDE_BOTTOM)],
         "r64_populated": r64_populated,
         "total_picks_made": len(picks_by_slot_id),
     }

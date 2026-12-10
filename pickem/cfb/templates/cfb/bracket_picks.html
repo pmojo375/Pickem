@@ -300,10 +300,10 @@
     <!-- Final Four + Championship Panel -->
     <div class="region-panel hidden" data-region-panel="Final Four">
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-center">
-            <!-- Semifinal 1 (East vs West) -->
+            <!-- Semifinal 1 -->
             <div class="space-y-2">
                 <div class="text-center font-bold text-xs uppercase tracking-wider text-primary py-1 bg-base-100 rounded">
-                    National Semifinal 1 (East vs West)
+                    National Semifinal 1 ({{ bracket.ff1_top_region|default:"East" }} vs {{ bracket.ff1_bottom_region|default:"West" }})
                 </div>
                 {% with slot=bracket.final_four_slots.0 %}
                 <div class="bracket-slot shadow" data-slot-code="FF-1">
@@ -312,12 +312,12 @@
                         <span>{{ rules.points_final_four }} pts</span>
                     </div>
                     <button type="button" class="bracket-team-btn" data-slot-side="top" data-slot-code="FF-1" {% if not is_editable %}disabled{% endif %}>
-                        <span class="flex items-center gap-1.5 truncate" data-team-label>East Champ</span>
+                        <span class="flex items-center gap-1.5 truncate" data-team-label>{{ bracket.ff1_top_region|default:"East" }} Champ</span>
                         <span class="text-xs opacity-75 font-mono" data-team-score></span>
                     </button>
                     <div class="bracket-divider"></div>
                     <button type="button" class="bracket-team-btn" data-slot-side="bottom" data-slot-code="FF-1" {% if not is_editable %}disabled{% endif %}>
-                        <span class="flex items-center gap-1.5 truncate" data-team-label>West Champ</span>
+                        <span class="flex items-center gap-1.5 truncate" data-team-label>{{ bracket.ff1_bottom_region|default:"West" }} Champ</span>
                         <span class="text-xs opacity-75 font-mono" data-team-score></span>
                     </button>
                 </div>
@@ -350,10 +350,10 @@
                 </div>
             </div>
 
-            <!-- Semifinal 2 (South vs Midwest) -->
+            <!-- Semifinal 2 -->
             <div class="space-y-2">
                 <div class="text-center font-bold text-xs uppercase tracking-wider text-primary py-1 bg-base-100 rounded">
-                    National Semifinal 2 (South vs Midwest)
+                    National Semifinal 2 ({{ bracket.ff2_top_region|default:"South" }} vs {{ bracket.ff2_bottom_region|default:"Midwest" }})
                 </div>
                 <div class="bracket-slot shadow" data-slot-code="FF-2">
                     <div class="px-2 py-1 bg-base-200 flex justify-between text-xs text-base-content/60">
@@ -361,12 +361,12 @@
                         <span>{{ rules.points_final_four }} pts</span>
                     </div>
                     <button type="button" class="bracket-team-btn" data-slot-side="top" data-slot-code="FF-2" {% if not is_editable %}disabled{% endif %}>
-                        <span class="flex items-center gap-1.5 truncate" data-team-label>South Champ</span>
+                        <span class="flex items-center gap-1.5 truncate" data-team-label>{{ bracket.ff2_top_region|default:"South" }} Champ</span>
                         <span class="text-xs opacity-75 font-mono" data-team-score></span>
                     </button>
                     <div class="bracket-divider"></div>
                     <button type="button" class="bracket-team-btn" data-slot-side="bottom" data-slot-code="FF-2" {% if not is_editable %}disabled{% endif %}>
-                        <span class="flex items-center gap-1.5 truncate" data-team-label>Midwest Champ</span>
+                        <span class="flex items-center gap-1.5 truncate" data-team-label>{{ bracket.ff2_bottom_region|default:"Midwest" }} Champ</span>
                         <span class="text-xs opacity-75 font-mono" data-team-score></span>
                     </button>
                 </div>
