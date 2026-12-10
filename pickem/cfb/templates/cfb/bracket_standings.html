@@ -44,6 +44,15 @@
     </div>
     {% else %}
 
+    {% if not is_locked %}
+    <div class="alert bg-base-100 border border-base-300 shadow-sm mb-4 text-sm">
+        <i class="fas fa-lock text-warning"></i>
+        <span>
+            Other members' brackets, selected Champions, and tiebreakers are hidden until the tournament locks{% if lock_time %} ({{ lock_time|date:"M j, g:i A T" }}){% endif %}.
+        </span>
+    </div>
+    {% endif %}
+
     {% if payouts and payouts.pot > 0 %}
     <div class="alert bg-base-100 shadow mb-6 flex flex-wrap justify-between items-center">
         <div>
@@ -81,21 +90,29 @@
                             {% if rules.tiebreaker_enabled %}
                             <th class="text-right">TB</th>
                             {% endif %}
+                            <th class="text-right">Bracket</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for row in standings_rows %}
-                        <tr class="{% if row.entry.user_id == request.user.id %}bg-primary/10{% endif %}">
+                        <tr class="{% if row.is_own %}bg-primary/10{% endif %}">
                             <td class="font-bold">#{{ row.entry.rank|default:"—" }}</td>
                             <td>
                                 {% if row.can_inspect %}
-                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="font-semibold hover:text-primary">
+                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="font-semibold link link-hover text-base-content">
                                     {{ row.entry.display_name }}
                                 </a>
                                 {% else %}
                                 <span class="font-semibold">{{ row.entry.display_name }}</span>
                                 {% endif %}
-                                <div class="text-xs text-base-content/60">{{ row.entry.user.username }} · {{ row.picks_count }}/63 picks</div>
+                                <div class="text-xs text-base-content/60 flex flex-wrap items-center gap-1.5 mt-0.5">
+                                    <span>{{ row.entry.user.username }}</span>
+                                    {% if row.is_incomplete %}
+                                    <span class="badge badge-warning badge-xs font-semibold">Incomplete ({{ row.picks_count }}/63)</span>
+                                    {% else %}
+                                    <span>· 63/63 picks</span>
+                                    {% endif %}
+                                </div>
                             </td>
                             <td class="text-right font-bold text-primary text-lg">{{ row.entry.points }}</td>
                             <td class="text-right text-base-content/70">{{ row.entry.max_possible_points }}</td>
@@ -106,32 +123,49 @@
                             <td class="text-right hidden md:table-cell text-sm">{{ rpts }}</td>
                             {% endfor %}
                             <td>
-                                {% if row.champion_pick %}
+                                {% if not is_locked %}
+                                <span class="badge badge-ghost badge-xs gap-1 opacity-70" title="Hidden until tournament locks">
+                                    <i class="fas fa-lock"></i>Hidden
+                                </span>
+                                {% elif row.champion_pick %}
                                 <span class="{% if row.champion_eliminated %}line-through opacity-60 text-error{% else %}font-semibold{% endif %}">
                                     {% if row.champion_seed %}#{{ row.champion_seed }} {% endif %}{{ row.champion_pick.name }}
                                 </span>
-                                {% elif not is_locked %}
-                                <span class="text-xs opacity-50">Hidden until lock</span>
                                 {% else %}
                                 <span class="opacity-40">—</span>
                                 {% endif %}
                             </td>
                             {% if rules.tiebreaker_enabled %}
                             <td class="text-right text-sm">
-                                {% if row.can_inspect and row.entry.championship_total_points_guess != None %}
+                                {% if row.show_tiebreaker and row.entry.championship_total_points_guess != None %}
                                     {{ row.entry.championship_total_points_guess }}
                                     {% if row.entry.tiebreak_diff != None %}
                                     <span class="text-xs opacity-60">(±{{ row.entry.tiebreak_diff }})</span>
                                     {% endif %}
+                                {% elif not is_locked and not row.is_own %}
+                                    <span class="opacity-40"><i class="fas fa-lock text-xs"></i></span>
                                 {% else %}
                                     —
                                 {% endif %}
                             </td>
                             {% endif %}
+                            <td class="text-right">
+                                {% if is_locked %}
+                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="btn btn-outline btn-primary btn-xs whitespace-nowrap">
+                                    <i class="fas fa-eye mr-1"></i>View
+                                </a>
+                                {% elif row.is_own %}
+                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="btn btn-primary btn-xs whitespace-nowrap">
+                                    <i class="fas fa-edit mr-1"></i>Edit
+                                </a>
+                                {% else %}
+                                <span class="badge badge-ghost badge-xs opacity-60" title="Available once tournament locks"><i class="fas fa-lock"></i></span>
+                                {% endif %}
+                            </td>
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="13" class="text-center py-8 text-base-content/60">
+                            <td colspan="14" class="text-center py-8 text-base-content/60">
                                 No brackets submitted yet.
                             </td>
                         </tr>

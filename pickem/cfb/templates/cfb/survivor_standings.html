@@ -58,6 +58,10 @@
     {% endif %}
 
     <div class="card bg-base-100 shadow-xl">
+        <div class="px-4 py-2.5 border-b border-base-300 text-xs text-base-content/60 flex items-center gap-2">
+            <i class="fas fa-lock text-warning"></i>
+            <span>Survivor picks stay hidden until each game/slate locks.</span>
+        </div>
         <div class="card-body p-0">
             <div class="overflow-x-auto">
                 <table class="table table-zebra w-full">
@@ -106,7 +110,7 @@
                                             {% if item.pick.covers_next_day %} (+D2){% endif %}
                                         </span>
                                         {% else %}
-                                        <span class="badge badge-ghost badge-xs"><i class="fas fa-lock"></i></span>
+                                        <span class="badge badge-ghost badge-xs" title="Pick hidden until locked"><i class="fas fa-lock"></i></span>
                                         {% endif %}
                                     {% endfor %}
                                 </div>

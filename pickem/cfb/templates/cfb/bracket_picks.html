@@ -10,23 +10,128 @@
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
     }
+    .region-tabs-bar {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        gap: 0.45rem;
+        scrollbar-width: none;
+    }
+    .region-tabs-bar::-webkit-scrollbar {
+        display: none;
+    }
+    .region-tab-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.45rem 0.85rem;
+        border-radius: 0.6rem;
+        font-size: 0.82rem;
+        font-weight: 600;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: transparent;
+        color: oklch(var(--bc) / 0.78);
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .region-tab-btn:hover {
+        background: rgba(255, 255, 255, 0.06);
+        color: oklch(var(--bc));
+    }
+    .region-tab-btn.is-active {
+        background: oklch(var(--p));
+        color: oklch(var(--pc));
+        border-color: oklch(var(--p));
+    }
     .bracket-grid {
         display: grid;
-        grid-template-columns: repeat(4, minmax(210px, 1fr));
-        gap: 1rem;
-        min-width: 880px;
+        grid-template-columns: repeat(4, minmax(215px, 1fr));
+        gap: 1.5rem;
+        min-width: 930px;
+        align-items: stretch;
     }
     .bracket-col {
         display: flex;
         flex-direction: column;
-        justify-content: space-around;
-        gap: 0.75rem;
+    }
+    .bracket-round-header {
+        flex: 0 0 auto;
+        margin-bottom: 0.75rem;
+        text-align: center;
+        font-weight: 700;
+        font-size: 0.72rem;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        padding: 0.45rem 0.5rem;
+        border-radius: 0.5rem;
+        background: oklch(var(--b1));
+        color: oklch(var(--p));
+        border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .bracket-slots-track {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+    }
+    .bracket-slot-cell {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        position: relative;
+        padding: 0.35rem 0;
+    }
+    /* Crisp tree connector lines between adjacent rounds */
+    .bracket-col[data-round-index="1"] .bracket-slot-cell::after,
+    .bracket-col[data-round-index="2"] .bracket-slot-cell::after,
+    .bracket-col[data-round-index="3"] .bracket-slot-cell::after {
+        content: "";
+        position: absolute;
+        right: -0.75rem;
+        width: 0.75rem;
+        border-right: 2px solid rgba(255, 255, 255, 0.16);
+        pointer-events: none;
+    }
+    .bracket-col[data-round-index="1"] .bracket-slot-cell:nth-child(odd)::after,
+    .bracket-col[data-round-index="2"] .bracket-slot-cell:nth-child(odd)::after,
+    .bracket-col[data-round-index="3"] .bracket-slot-cell:nth-child(odd)::after {
+        top: 50%;
+        bottom: 0;
+        border-top: 2px solid rgba(255, 255, 255, 0.16);
+        border-top-right-radius: 0.25rem;
+    }
+    .bracket-col[data-round-index="1"] .bracket-slot-cell:nth-child(even)::after,
+    .bracket-col[data-round-index="2"] .bracket-slot-cell:nth-child(even)::after,
+    .bracket-col[data-round-index="3"] .bracket-slot-cell:nth-child(even)::after {
+        top: 0;
+        bottom: 50%;
+        border-bottom: 2px solid rgba(255, 255, 255, 0.16);
+        border-bottom-right-radius: 0.25rem;
+    }
+    .bracket-col[data-round-index="2"] .bracket-slot-cell::before,
+    .bracket-col[data-round-index="3"] .bracket-slot-cell::before,
+    .bracket-col[data-round-index="4"] .bracket-slot-cell::before {
+        content: "";
+        position: absolute;
+        left: -0.75rem;
+        top: 50%;
+        width: 0.75rem;
+        border-top: 2px solid rgba(255, 255, 255, 0.16);
+        pointer-events: none;
     }
     .bracket-slot {
+        width: 100%;
         border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 0.65rem;
         background: oklch(var(--b1));
         overflow: hidden;
+        transition: border-color 0.15s ease;
+    }
+    .bracket-slot.is-unpicked {
+        border-color: oklch(var(--wa) / 0.55);
+        border-style: dashed;
     }
     .bracket-team-btn {
         display: flex;
@@ -119,13 +224,28 @@
     </div>
     {% else %}
 
+    {% if viewing_other and active_entry %}
+    <div class="alert alert-info mb-4 shadow">
+        <i class="fas fa-eye"></i>
+        <div class="flex-1">
+            <span class="font-bold">Viewing {{ active_entry.display_name }}</span>
+            <span class="text-sm opacity-80 ml-1">({{ active_entry.user.username }} · Rank #{{ active_entry.rank|default:"—" }} · {{ active_entry.points }} pts)</span>
+        </div>
+        {% if my_primary_entry %}
+        <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ my_primary_entry.id }}" class="btn btn-sm btn-neutral">
+            <i class="fas fa-arrow-left mr-1"></i>Back to My Bracket
+        </a>
+        {% endif %}
+    </div>
+    {% endif %}
+
     <!-- Status / Entry Toolbar -->
-    <div class="card bg-base-100 shadow-xl mb-6">
+    <div class="card bg-base-100 shadow-xl mb-4">
         <div class="card-body p-4 md:p-5">
             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div class="flex flex-wrap items-center gap-3">
-                    <!-- User's bracket selector -->
-                    {% if user_entries|length > 1 %}
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <!-- User's own bracket selector -->
+                    {% if user_entries|length > 1 and not viewing_other %}
                     <select class="select select-bordered select-sm" onchange="window.location.href='/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id=' + this.value">
                         {% for e in user_entries %}
                         <option value="{{ e.id }}" {% if active_entry and e.id == active_entry.id %}selected{% endif %}>
@@ -137,10 +257,6 @@
                     <span class="font-bold text-lg">{{ active_entry.display_name }}</span>
                     {% endif %}
 
-                    {% if viewing_other %}
-                    <span class="badge badge-accent">Viewing {{ active_entry.user.username }}'s Bracket</span>
-                    {% endif %}
-
                     {% if is_locked %}
                     <span class="badge badge-warning gap-1"><i class="fas fa-lock"></i>Locked</span>
                     {% elif lock_time %}
@@ -149,11 +265,11 @@
                     <span class="badge badge-success gap-1"><i class="fas fa-unlock"></i>Open</span>
                     {% endif %}
 
-                    <span class="badge badge-primary badge-outline" id="picks-progress-badge">
+                    <span class="badge {% if bracket.total_picks_made == 63 %}badge-success{% else %}badge-warning{% endif %} gap-1 font-semibold" id="picks-progress-badge">
                         <span id="picks-count-val">{{ bracket.total_picks_made }}</span> / 63 Picked
                     </span>
 
-                    {% if active_entry %}
+                    {% if active_entry and is_locked %}
                     <span class="text-sm text-base-content/70">
                         Score: <strong class="text-base-content">{{ active_entry.points }}</strong> pts
                         {% if active_entry.upset_bonus_points %}(+{{ active_entry.upset_bonus_points }} upset){% endif %}
@@ -163,12 +279,12 @@
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
-                    {% if all_entries %}
-                    <select class="select select-bordered select-sm" onchange="if(this.value) window.location.href='/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id=' + this.value">
-                        <option value="">Inspect League Bracket...</option>
+                    {% if is_locked and all_entries %}
+                    <select class="select select-bordered select-primary select-sm" aria-label="View league bracket" onchange="if(this.value) window.location.href='/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id=' + this.value">
+                        <option value="">View League Bracket...</option>
                         {% for e in all_entries %}
                         <option value="{{ e.id }}" {% if active_entry and e.id == active_entry.id %}selected{% endif %}>
-                            #{{ e.rank|default:"-" }} {{ e.display_name }} ({{ e.points }} pts)
+                            #{{ e.rank|default:"-" }} {{ e.display_name }}{% if e.user_id == request.user.id %} (You){% endif %} — {{ e.points }} pts
                         </option>
                         {% endfor %}
                     </select>
@@ -221,7 +337,7 @@
                 </div>
                 {% endif %}
                 <div class="flex items-end justify-end gap-2">
-                    <span id="bracket-save-status" class="text-xs text-success self-center"></span>
+                    <span id="bracket-save-status" class="text-xs self-center"></span>
                     <button type="submit" class="btn btn-primary btn-sm">
                         <i class="fas fa-check mr-1"></i>Submit Bracket
                     </button>
@@ -230,6 +346,29 @@
             {% endif %}
         </div>
     </div>
+
+    {% if is_editable and active_entry %}
+    <!-- Live Incomplete / Complete Bracket Status Banner -->
+    <div id="incomplete-bracket-banner" class="alert {% if bracket.total_picks_made < 63 %}alert-warning{% else %}alert-success{% endif %} mb-4 shadow">
+        <i id="incomplete-banner-icon" class="fas {% if bracket.total_picks_made < 63 %}fa-exclamation-triangle{% else %}fa-check-circle{% endif %}"></i>
+        <div class="flex-1 min-w-0">
+            <div class="font-bold text-sm" id="incomplete-banner-title">
+                {% if bracket.total_picks_made < 63 %}
+                Incomplete Bracket — {{ 63|add:0 }} picks required
+                {% else %}
+                Bracket Complete (63/63) — Don't forget to save or submit!
+                {% endif %}
+            </div>
+            <div class="text-xs opacity-90 mt-0.5" id="incomplete-banner-detail"></div>
+            <div class="flex flex-wrap gap-1.5 mt-2" id="incomplete-region-chips"></div>
+        </div>
+    </div>
+    {% elif active_entry and bracket.total_picks_made < 63 %}
+    <div class="alert alert-warning mb-4 shadow">
+        <i class="fas fa-exclamation-triangle"></i>
+        <span class="text-sm font-semibold">This bracket was locked incomplete ({{ bracket.total_picks_made }}/63 games picked).</span>
+    </div>
+    {% endif %}
 
     {% if bracket.r64_populated == 0 %}
     <div class="alert alert-info mb-6">
@@ -243,15 +382,18 @@
     </div>
     {% endif %}
 
-    <!-- Region Tabs -->
-    <div role="tablist" class="tabs tabs-boxed bg-base-100 p-2 mb-4 shadow flex-wrap" id="region-tabs">
+    <!-- Clean Non-Wrapping Scrollable Region Pill Tabs -->
+    <div role="tablist" class="region-tabs-bar bg-base-100 p-2 mb-4 rounded-xl shadow" id="region-tabs">
         {% for region in bracket.regions %}
-        <button type="button" role="tab" class="tab {% if forloop.first %}tab-active{% endif %}" data-region-tab="{{ region.name }}">
-            {{ region.name }} Region
+        <button type="button" role="tab" class="region-tab-btn {% if forloop.first %}is-active{% endif %}" data-region-tab="{{ region.name }}">
+            <span>{{ region.name }}</span>
+            <span class="badge badge-xs font-mono" data-region-progress="{{ region.name }}">0/15</span>
         </button>
         {% endfor %}
-        <button type="button" role="tab" class="tab" data-region-tab="Final Four">
-            <i class="fas fa-trophy mr-1 text-warning"></i>Final Four &amp; Champ
+        <button type="button" role="tab" class="region-tab-btn" data-region-tab="Final Four">
+            <i class="fas fa-trophy text-warning"></i>
+            <span>Final Four</span>
+            <span class="badge badge-xs font-mono" data-region-progress="Final Four">0/3</span>
         </button>
     </div>
 
@@ -261,35 +403,39 @@
         <div class="bracket-scroll pb-4">
             <div class="bracket-grid">
                 {% for round_data in region.rounds %}
-                <div class="bracket-col">
-                    <div class="text-center font-bold text-xs uppercase tracking-wider text-primary py-1 bg-base-100 rounded">
+                <div class="bracket-col" data-round-index="{{ round_data.number }}">
+                    <div class="bracket-round-header">
                         {{ round_data.label }} ({{ round_data.points }} pt{{ round_data.points|pluralize }})
                     </div>
-                    {% for slot in round_data.slots %}
-                    <div class="bracket-slot shadow" data-slot-code="{{ slot.slot_code }}">
-                        <div class="px-2 py-1 bg-base-200 flex items-center justify-between text-[11px] text-base-content/60">
-                            <span>{{ slot.slot_code }}</span>
-                            <span>
-                                {% if rules.against_the_spread_enabled and slot.locked_top_spread != None %}
-                                    Line: {{ slot.locked_top_spread|floatformat:1 }}
-                                {% elif slot.is_final %}
-                                    FINAL
-                                {% else %}
-                                    {{ slot.round_points_value }} pt{{ slot.round_points_value|pluralize }}
-                                {% endif %}
-                            </span>
+                    <div class="bracket-slots-track">
+                        {% for slot in round_data.slots %}
+                        <div class="bracket-slot-cell">
+                            <div class="bracket-slot shadow" data-slot-code="{{ slot.slot_code }}">
+                                <div class="px-2 py-1 bg-base-200 flex items-center justify-between text-[11px] text-base-content/60">
+                                    <span>{{ slot.slot_code }}</span>
+                                    <span>
+                                        {% if rules.against_the_spread_enabled and slot.locked_top_spread != None %}
+                                            Line: {{ slot.locked_top_spread|floatformat:1 }}
+                                        {% elif slot.is_final %}
+                                            FINAL
+                                        {% else %}
+                                            {{ slot.round_points_value }} pt{{ slot.round_points_value|pluralize }}
+                                        {% endif %}
+                                    </span>
+                                </div>
+                                <button type="button" class="bracket-team-btn" data-slot-side="top" data-slot-code="{{ slot.slot_code }}" {% if not is_editable %}disabled{% endif %}>
+                                    <span class="flex items-center gap-1.5 truncate" data-team-label>TBD</span>
+                                    <span class="text-xs opacity-75 font-mono" data-team-score></span>
+                                </button>
+                                <div class="bracket-divider"></div>
+                                <button type="button" class="bracket-team-btn" data-slot-side="bottom" data-slot-code="{{ slot.slot_code }}" {% if not is_editable %}disabled{% endif %}>
+                                    <span class="flex items-center gap-1.5 truncate" data-team-label>TBD</span>
+                                    <span class="text-xs opacity-75 font-mono" data-team-score></span>
+                                </button>
+                            </div>
                         </div>
-                        <button type="button" class="bracket-team-btn" data-slot-side="top" data-slot-code="{{ slot.slot_code }}" {% if not is_editable %}disabled{% endif %}>
-                            <span class="flex items-center gap-1.5 truncate" data-team-label>TBD</span>
-                            <span class="text-xs opacity-75 font-mono" data-team-score></span>
-                        </button>
-                        <div class="bracket-divider"></div>
-                        <button type="button" class="bracket-team-btn" data-slot-side="bottom" data-slot-code="{{ slot.slot_code }}" {% if not is_editable %}disabled{% endif %}>
-                            <span class="flex items-center gap-1.5 truncate" data-team-label>TBD</span>
-                            <span class="text-xs opacity-75 font-mono" data-team-score></span>
-                        </button>
+                        {% endfor %}
                     </div>
-                    {% endfor %}
                 </div>
                 {% endfor %}
             </div>
@@ -302,10 +448,9 @@
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-center">
             <!-- Semifinal 1 -->
             <div class="space-y-2">
-                <div class="text-center font-bold text-xs uppercase tracking-wider text-primary py-1 bg-base-100 rounded">
+                <div class="bracket-round-header mb-0">
                     National Semifinal 1 ({{ bracket.ff1_top_region|default:"East" }} vs {{ bracket.ff1_bottom_region|default:"West" }})
                 </div>
-                {% with slot=bracket.final_four_slots.0 %}
                 <div class="bracket-slot shadow" data-slot-code="FF-1">
                     <div class="px-2 py-1 bg-base-200 flex justify-between text-xs text-base-content/60">
                         <span>FF-1</span>
@@ -321,7 +466,6 @@
                         <span class="text-xs opacity-75 font-mono" data-team-score></span>
                     </button>
                 </div>
-                {% endwith %}
             </div>
 
             <!-- National Championship -->
@@ -345,14 +489,16 @@
                     </button>
                 </div>
                 <div class="card bg-base-100 border border-primary/40 shadow text-center p-4">
-                    <div class="text-xs uppercase tracking-widest text-base-content/60">Your National Champion</div>
+                    <div class="text-xs uppercase tracking-widest text-base-content/60">
+                        {% if viewing_other %}{{ active_entry.user.username }}'s National Champion{% else %}Your National Champion{% endif %}
+                    </div>
                     <div id="champion-banner" class="text-2xl font-bold text-primary mt-1">—</div>
                 </div>
             </div>
 
             <!-- Semifinal 2 -->
             <div class="space-y-2">
-                <div class="text-center font-bold text-xs uppercase tracking-wider text-primary py-1 bg-base-100 rounded">
+                <div class="bracket-round-header mb-0">
                     National Semifinal 2 ({{ bracket.ff2_top_region|default:"South" }} vs {{ bracket.ff2_bottom_region|default:"Midwest" }})
                 </div>
                 <div class="bracket-slot shadow" data-slot-code="FF-2">
@@ -384,6 +530,7 @@
     'use strict';
     const slots = {{ bracket_json|safe }};
     const isEditable = {{ is_editable|yesno:"true,false" }};
+    const tiebreakerEnabled = {{ rules.tiebreaker_enabled|yesno:"true,false" }};
     const saveUrl = "{% url 'bracket_save' current_pool.id %}";
     const entryId = {% if active_entry %}{{ active_entry.id }}{% else %}null{% endif %};
 
@@ -403,6 +550,22 @@
             picks[s.slot_code] = s.picked_team;
         }
     });
+
+    const sectionOrder = ['East', 'West', 'South', 'Midwest', 'Final Four'];
+    const slotsBySection = { East: [], West: [], South: [], Midwest: [], 'Final Four': [] };
+    Object.values(slots).forEach(function(s) {
+        const key = (s.region && slotsBySection[s.region]) ? s.region : 'Final Four';
+        slotsBySection[key].push(s.slot_code);
+    });
+
+    function activateRegionTab(target) {
+        document.querySelectorAll('[data-region-tab]').forEach(function(t) {
+            t.classList.toggle('is-active', t.getAttribute('data-region-tab') === target);
+        });
+        document.querySelectorAll('[data-region-panel]').forEach(function(p) {
+            p.classList.toggle('hidden', p.getAttribute('data-region-panel') !== target);
+        });
+    }
 
     function getTeamForSlotSide(slotCode, side) {
         const slot = slots[slotCode];
@@ -446,12 +609,89 @@
         return seedBadge + '<span class="truncate">' + team.name + '</span>';
     }
 
+    function updateCompletionUI() {
+        const totalSlots = Object.keys(slots).length || 63;
+        const count = Object.keys(picks).length;
+        const remaining = Math.max(0, totalSlots - count);
+        const tbInput = document.getElementById('tiebreaker-input');
+        const missingTiebreaker = tiebreakerEnabled && tbInput && tbInput.value.trim() === '';
+
+        // Update toolbar progress badge
+        const progressBadge = document.getElementById('picks-progress-badge');
+        if (progressBadge) {
+            progressBadge.classList.remove('badge-warning', 'badge-success', 'badge-primary', 'badge-outline');
+            if (remaining === 0) {
+                progressBadge.classList.add('badge-success');
+                progressBadge.innerHTML = '<i class="fas fa-check-circle"></i> <span id="picks-count-val">' + count + '</span> / ' + totalSlots + ' Complete';
+            } else {
+                progressBadge.classList.add('badge-warning');
+                progressBadge.innerHTML = '<i class="fas fa-exclamation-circle"></i> <span id="picks-count-val">' + count + '</span> / ' + totalSlots + ' · Incomplete';
+            }
+        }
+
+        // Update per-region tab badges & collect unfinished regions
+        const unfinished = [];
+        sectionOrder.forEach(function(sec) {
+            const codes = slotsBySection[sec] || [];
+            const pickedInSec = codes.filter(function(c) { return !!picks[c]; }).length;
+            const totalInSec = codes.length;
+            const left = totalInSec - pickedInSec;
+            const badge = document.querySelector('[data-region-progress="' + sec + '"]');
+            if (badge) {
+                badge.textContent = pickedInSec + '/' + totalInSec;
+                badge.classList.remove('badge-success', 'badge-warning', 'badge-ghost');
+                badge.classList.add(left === 0 ? 'badge-success' : 'badge-warning');
+            }
+            if (left > 0) {
+                unfinished.push({ name: sec, left: left });
+            }
+        });
+
+        // Update top incomplete / complete banner
+        const banner = document.getElementById('incomplete-bracket-banner');
+        const icon = document.getElementById('incomplete-banner-icon');
+        const title = document.getElementById('incomplete-banner-title');
+        const detail = document.getElementById('incomplete-banner-detail');
+        const chips = document.getElementById('incomplete-region-chips');
+        if (banner && title && detail && chips) {
+            banner.classList.remove('alert-warning', 'alert-success');
+            if (remaining > 0) {
+                banner.classList.add('alert-warning');
+                if (icon) icon.className = 'fas fa-exclamation-triangle';
+                title.textContent = 'Incomplete Bracket — ' + remaining + ' of ' + totalSlots + ' pick' + (remaining === 1 ? '' : 's') + ' remaining';
+                detail.textContent = 'You can save your progress anytime, but finish every region and Final Four before lock.' + (missingTiebreaker ? ' Also enter your Championship tiebreaker total.' : '');
+                chips.innerHTML = '';
+                unfinished.forEach(function(item) {
+                    const chip = document.createElement('button');
+                    chip.type = 'button';
+                    chip.className = 'btn btn-xs btn-neutral';
+                    chip.textContent = item.name + ' (' + item.left + ' left)';
+                    chip.addEventListener('click', function() { activateRegionTab(item.name); });
+                    chips.appendChild(chip);
+                });
+            } else if (missingTiebreaker) {
+                banner.classList.add('alert-warning');
+                if (icon) icon.className = 'fas fa-exclamation-circle';
+                title.textContent = 'All 63 games picked — enter your Championship Tiebreaker total!';
+                detail.textContent = 'Fill in your combined Championship points guess above, then click Submit Bracket.';
+                chips.innerHTML = '';
+            } else {
+                banner.classList.add('alert-success');
+                if (icon) icon.className = 'fas fa-check-circle';
+                title.textContent = 'Bracket Complete (63/63) — Ready to Submit!';
+                detail.textContent = 'Click Save Bracket or Submit Bracket to lock in your latest changes.';
+                chips.innerHTML = '';
+            }
+        }
+    }
+
     function renderAll() {
         Object.keys(slots).forEach(function(code) {
             const slot = slots[code];
             const el = document.querySelector('.bracket-slot[data-slot-code="' + code + '"]');
             if (!el) return;
             const picked = picks[code] || null;
+            el.classList.toggle('is-unpicked', isEditable && !picked);
 
             ['top', 'bottom'].forEach(function(side) {
                 const btn = el.querySelector('.bracket-team-btn[data-slot-side="' + side + '"]');
@@ -475,10 +715,6 @@
             });
         });
 
-        const count = Object.keys(picks).length;
-        const countEl = document.getElementById('picks-count-val');
-        if (countEl) countEl.textContent = String(count);
-
         const champBanner = document.getElementById('champion-banner');
         if (champBanner) {
             const champ = picks['CHAMP'];
@@ -491,6 +727,8 @@
             Object.keys(picks).forEach(function(code) { map[code] = picks[code].id; });
             picksInput.value = JSON.stringify(map);
         }
+
+        updateCompletionUI();
     }
 
     // Bind click handlers on slot team buttons
@@ -503,14 +741,14 @@
     // Region tabs
     document.querySelectorAll('[data-region-tab]').forEach(function(tab) {
         tab.addEventListener('click', function() {
-            const target = tab.getAttribute('data-region-tab');
-            document.querySelectorAll('[data-region-tab]').forEach(function(t) { t.classList.remove('tab-active'); });
-            tab.classList.add('tab-active');
-            document.querySelectorAll('[data-region-panel]').forEach(function(p) {
-                p.classList.toggle('hidden', p.getAttribute('data-region-panel') !== target);
-            });
+            activateRegionTab(tab.getAttribute('data-region-tab'));
         });
     });
+
+    const tbInputEl = document.getElementById('tiebreaker-input');
+    if (tbInputEl) {
+        tbInputEl.addEventListener('input', updateCompletionUI);
+    }
 
     // Quick Save button via fetch JSON
     const saveBtn = document.getElementById('save-bracket-btn');
@@ -537,8 +775,13 @@
             .then(function(r) { return r.json(); })
             .then(function(data) {
                 if (statusEl) {
-                    statusEl.textContent = data.ok ? ('Saved (' + data.picks_count + '/63)!') : (data.error || 'Error saving');
-                    statusEl.className = 'text-xs self-center ' + (data.ok ? 'text-success' : 'text-error');
+                    if (data.ok) {
+                        statusEl.textContent = data.message || ('Saved (' + data.picks_count + '/63)!');
+                        statusEl.className = 'text-xs font-semibold self-center ' + (data.is_complete ? 'text-success' : 'text-warning');
+                    } else {
+                        statusEl.textContent = data.error || 'Error saving';
+                        statusEl.className = 'text-xs text-error self-center';
+                    }
                 }
             })
             .catch(function() {

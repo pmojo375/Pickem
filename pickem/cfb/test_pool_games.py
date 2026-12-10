@@ -626,6 +626,129 @@ class PoolGamesViewsAndRoutingTests(TestCase):
         self.assertEqual(s_rules.strikes_allowed, 2)
         self.assertTrue(s_rules.allow_elite_8_same_day_combo)
 
+    def test_pick_privacy_before_lock_incomplete_bracket_and_post_lock_inspection(self):
+        # Add a second regular member to the league
+        member = User.objects.create_user("pv_member", "pvm@example.com", "pass12345")
+        LeagueMembership.objects.create(league=self.league, user=member, role="member")
+
+        bracket_pool = Pool.objects.create(
+            league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_BRACKET, name="Privacy Bracket"
+        )
+        survivor_pool = Pool.objects.create(
+            league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="Privacy Survivor"
+        )
+        BracketRules.objects.create(pool=bracket_pool, league=self.league, season=self.season)
+        SurvivorRules.objects.create(pool=survivor_pool, league=self.league, season=self.season)
+
+        build_or_sync_bracket_for_season(self.season)
+        build_or_sync_survivor_days(self.season)
+
+        owner_bracket = BracketEntry.objects.create(
+            pool=bracket_pool, league=self.league, season=self.season, user=self.owner, name="Owner Bracket"
+        )
+        member_bracket = BracketEntry.objects.create(
+            pool=bracket_pool, league=self.league, season=self.season, user=member, name="Member Bracket"
+        )
+        champ_slot = BracketSlot.objects.get(season=self.season, slot_code="CHAMP")
+        r64_slot = BracketSlot.objects.get(season=self.season, slot_code="E-R64-1")
+        BracketPick.objects.create(entry=owner_bracket, slot=r64_slot, picked_team=self.duke, picked_seed=1)
+        BracketPick.objects.create(entry=owner_bracket, slot=champ_slot, picked_team=self.duke, picked_seed=1)
+        BracketPick.objects.create(entry=member_bracket, slot=champ_slot, picked_team=self.vermont, picked_seed=16)
+
+        # Partial JSON save still succeeds and flags incomplete state clearly
+        save_resp = self.client.post(
+            reverse("bracket_save", args=[bracket_pool.id]),
+            data=json.dumps({
+                "entry_id": owner_bracket.id,
+                "picks": {"E-R64-1": self.duke.id},
+                "championship_total_points_guess": 144,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(save_resp.status_code, 200)
+        save_payload = save_resp.json()
+        self.assertTrue(save_payload["ok"])
+        self.assertFalse(save_payload["is_complete"])
+        self.assertEqual(save_payload["remaining"], 62)
+        # Re-add CHAMP pick for standings champion-visibility check
+        BracketPick.objects.create(entry=owner_bracket, slot=champ_slot, picked_team=self.duke, picked_seed=1)
+
+        # Create unlocked Survivor picks for both owner and member
+        s_day = SurvivorDay.objects.get(season=self.season)
+        owner_surv = SurvivorEntry.objects.create(
+            pool=survivor_pool, league=self.league, season=self.season, user=self.owner, name="Owner Surv"
+        )
+        member_surv = SurvivorEntry.objects.create(
+            pool=survivor_pool, league=self.league, season=self.season, user=member, name="Member Surv"
+        )
+        submit_survivor_pick(owner_surv, s_day, self.g1, self.duke)
+        submit_survivor_pick(member_surv, s_day, self.g1, self.vermont)
+
+        # BEFORE LOCK (even as league owner):
+        # 1. Bracket standings hides Champion & blocks inspecting other member's bracket, flags Incomplete
+        b_stand = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": bracket_pool.id})
+        self.assertEqual(b_stand.status_code, 200)
+        rows_by_id = {r["entry"].id: r for r in b_stand.context["standings_rows"]}
+        self.assertIsNone(rows_by_id[owner_bracket.id]["champion_pick"])
+        self.assertIsNone(rows_by_id[member_bracket.id]["champion_pick"])
+        self.assertFalse(rows_by_id[member_bracket.id]["can_inspect"])
+        self.assertTrue(rows_by_id[owner_bracket.id]["is_incomplete"])
+        self.assertContains(b_stand, "Incomplete (2/63)")
+        self.assertContains(b_stand, "Hidden")
+
+        # 2. Attempting to view another member's bracket before lock is denied even for league owner
+        peek_resp = self.client.get(
+            reverse("picks"),
+            {"league_id": self.league.id, "pool_id": bracket_pool.id, "entry_id": member_bracket.id},
+        )
+        self.assertEqual(peek_resp.status_code, 200)
+        self.assertFalse(peek_resp.context["viewing_other"])
+        self.assertEqual(peek_resp.context["active_entry"].id, owner_bracket.id)
+        self.assertEqual(peek_resp.context["all_entries"], [])
+
+        # 3. Survivor standings hides ALL unlocked picks (even for league owner)
+        s_stand = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": survivor_pool.id})
+        self.assertEqual(s_stand.status_code, 200)
+        for row in s_stand.context["standings_rows"]:
+            for cell in row["cells"]:
+                for item in cell["picks"]:
+                    self.assertFalse(item["visible"])
+
+        # AFTER LOCK: move g1 kickoff into the past
+        past_kickoff = timezone.now() - timedelta(hours=2)
+        self.g1.kickoff = past_kickoff
+        self.g1.save(update_fields=["kickoff"])
+        s_day.first_tipoff = past_kickoff
+        s_day.save(update_fields=["first_tipoff"])
+
+        # 1. Bracket standings reveals Champions and allows inspecting all brackets
+        b_stand_locked = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": bracket_pool.id})
+        rows_locked = {r["entry"].id: r for r in b_stand_locked.context["standings_rows"]}
+        self.assertEqual(rows_locked[owner_bracket.id]["champion_pick"], self.duke)
+        self.assertEqual(rows_locked[member_bracket.id]["champion_pick"], self.vermont)
+        self.assertTrue(rows_locked[member_bracket.id]["can_inspect"])
+        self.assertContains(b_stand_locked, f"entry_id={member_bracket.id}")
+
+        # 2. Any member (including regular non-admin member) can now inspect another member's locked bracket
+        self.client.force_login(member)
+        inspect_resp = self.client.get(
+            reverse("picks"),
+            {"league_id": self.league.id, "pool_id": bracket_pool.id, "entry_id": owner_bracket.id},
+        )
+        self.assertEqual(inspect_resp.status_code, 200)
+        self.assertTrue(inspect_resp.context["viewing_other"])
+        self.assertEqual(inspect_resp.context["active_entry"].id, owner_bracket.id)
+        self.assertFalse(inspect_resp.context["is_editable"])
+        self.assertEqual(len(inspect_resp.context["all_entries"]), 2)
+
+        # 3. Survivor standings reveals locked picks
+        s_stand_locked = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": survivor_pool.id})
+        for row in s_stand_locked.context["standings_rows"]:
+            for cell in row["cells"]:
+                for item in cell["picks"]:
+                    self.assertTrue(item["visible"])
+
+
 
 class MultiSportSurvivorModesTests(TestCase):
     """Verify multi-sport Survivor supports CFB weekly periods and 3-day multi-day windows without colliding with March Madness."""
