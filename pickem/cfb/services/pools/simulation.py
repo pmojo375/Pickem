@@ -1242,6 +1242,20 @@ def _make_bot_survivor_picks_for_day(
     return picks_made
 
 
+def default_completed_tournament_year(now: Optional[datetime] = None) -> int:
+    """
+    Return the most recently completed NCAA Tournament / CBBD season year.
+
+    CBBD labels each season by its ending calendar year (e.g. the 2025-26 season
+    whose March Madness finishes in early April 2026 is season 2026). From April 15
+    onward, `today.year` is already completed; before April 15, use `today.year - 1`.
+    """
+    local_today = timezone.localtime(now or timezone.now(), EASTERN_TZ).date()
+    if (local_today.month, local_today.day) >= (4, 15):
+        return local_today.year
+    return local_today.year - 1
+
+
 @transaction.atomic
 def populate_tournament_simulation(
     *,
@@ -1258,11 +1272,12 @@ def populate_tournament_simulation(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
-    Populate a sandbox March Madness tournament season (defaults to last year)
-    ready for pre-tipoff bracket picking and Day 1 Survivor picks.
+    Populate a sandbox March Madness tournament season (defaults to the most
+    recently completed CBBD tournament season) ready for pre-tipoff bracket
+    picking and Day 1 Survivor picks.
     """
     now = now or timezone.now()
-    target_year = int(year) if year is not None else (timezone.localtime(now, EASTERN_TZ).year - 1)
+    target_year = int(year) if year is not None else default_completed_tournament_year(now)
     state_path = get_simulation_state_path(target_year, state_dir)
 
     if state_path.exists():
