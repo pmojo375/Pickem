@@ -43,6 +43,7 @@ from .services.pools.bracket import (
     build_or_sync_bracket_for_season,
     get_bracket_lock_time,
     get_or_create_bracket_rules,
+    get_tournament_field_teams,
     grade_and_rank_bracket_pool,
     is_bracket_locked,
     save_bracket_picks,
@@ -51,6 +52,7 @@ from .services.pools.survivor import (
     SurvivorValidationError,
     build_or_sync_survivor_days,
     get_active_survivor_days,
+    get_championship_game,
     get_current_survivor_day,
     get_games_for_survivor_day,
     get_or_create_survivor_rules,
@@ -59,6 +61,7 @@ from .services.pools.survivor import (
     is_day_covered_by_elite_8_combo,
     is_pick_locked,
     remove_survivor_pick,
+    submit_survivor_championship_tiebreak,
     submit_survivor_pick,
 )
 
@@ -276,6 +279,13 @@ def render_bracket_picks(request, league: League, user_leagues, pool: Pool, leag
             .order_by("rank", "-points", "id")
         )
 
+    field_teams = get_tournament_field_teams(season) if rules.bonus_team_enabled else []
+    bonus_team_eliminated = False
+    if active_entry and active_entry.bonus_team_id:
+        from .services.pools.bracket import _compute_eliminated_team_ids
+        season_slots = list(BracketSlot.objects.filter(season=season).only("winner_id", "top_team_id", "bottom_team_id"))
+        bonus_team_eliminated = active_entry.bonus_team_id in _compute_eliminated_team_ids(season_slots)
+
     return render(
         request,
         "cfb/bracket_picks.html",
@@ -296,6 +306,8 @@ def render_bracket_picks(request, league: League, user_leagues, pool: Pool, leag
             "all_entries": all_entries,
             "can_add_entry": can_add_entry,
             "can_manage_this_league": can_manage,
+            "field_teams": field_teams,
+            "bonus_team_eliminated": bonus_team_eliminated,
             "bracket": bracket_ctx,
             "bracket_json": json.dumps(bracket_ctx["slots_payload"]),
         },
@@ -314,6 +326,8 @@ def bracket_save_view(request, pool_id: int):
         return JsonResponse({"ok": False, "error": "No active season for this sport."}, status=400)
 
     is_json = request.content_type and "application/json" in request.content_type
+    has_bonus_key = False
+    raw_bonus_team = None
     if is_json:
         try:
             payload = json.loads(request.body.decode("utf-8"))
@@ -323,6 +337,8 @@ def bracket_save_view(request, pool_id: int):
         picks_map = payload.get("picks") or {}
         entry_name = payload.get("name")
         raw_tb = payload.get("championship_total_points_guess")
+        has_bonus_key = "bonus_team_id" in payload
+        raw_bonus_team = payload.get("bonus_team_id")
     else:
         entry_id = request.POST.get("entry_id")
         raw_picks = request.POST.get("picks_json") or "{}"
@@ -332,6 +348,8 @@ def bracket_save_view(request, pool_id: int):
             picks_map = {}
         entry_name = request.POST.get("name")
         raw_tb = request.POST.get("championship_total_points_guess")
+        has_bonus_key = "bonus_team_id" in request.POST
+        raw_bonus_team = request.POST.get("bonus_team_id")
 
     entry = get_object_or_404(
         BracketEntry,
@@ -345,11 +363,20 @@ def bracket_save_view(request, pool_id: int):
     if raw_tb is not None and str(raw_tb).strip() != "":
         tb_guess = _parse_int(raw_tb, 0, minimum=0, maximum=500)
 
+    bonus_team_id = None
+    if raw_bonus_team is not None and str(raw_bonus_team).strip() != "":
+        try:
+            bonus_team_id = int(raw_bonus_team)
+        except (TypeError, ValueError):
+            bonus_team_id = None
+
     try:
         save_bracket_picks(
             entry,
             picks_map,
             championship_total_points_guess=tb_guess,
+            bonus_team_id=bonus_team_id,
+            update_bonus_team=has_bonus_key,
             name=entry_name,
             submit=True,
         )
@@ -465,12 +492,16 @@ def render_bracket_standings(request, league: League, user_leagues, pool: Pool, 
 
     entries = list(
         BracketEntry.objects.filter(pool=pool, season=season)
-        .select_related("user")
+        .select_related("user", "bonus_team")
         .prefetch_related("picks__slot", "picks__picked_team")
         .order_by("rank", "-points", "tiebreak_diff", "-max_possible_points", "id")
     )
 
-    champ_slot = BracketSlot.objects.filter(season=season, slot_code="CHAMP").select_related("game", "winner").first()
+    from .services.pools.bracket import _compute_eliminated_team_ids
+    season_slots = list(BracketSlot.objects.filter(season=season).select_related("game", "winner"))
+    eliminated_teams = _compute_eliminated_team_ids(season_slots)
+
+    champ_slot = next((s for s in season_slots if s.slot_code == "CHAMP"), None)
     champ_actual_total = None
     if champ_slot and champ_slot.game and champ_slot.game.is_final and champ_slot.game.home_score is not None and champ_slot.game.away_score is not None:
         champ_actual_total = champ_slot.game.home_score + champ_slot.game.away_score
@@ -492,6 +523,10 @@ def render_bracket_standings(request, league: League, user_leagues, pool: Pool, 
                 "champion_pick": champ_pick.picked_team if (champ_pick and show_champion) else None,
                 "champion_seed": champ_pick.picked_seed if (champ_pick and show_champion) else None,
                 "champion_eliminated": champ_pick.is_eliminated if (champ_pick and show_champion) else False,
+                "bonus_team": entry.bonus_team if (rules.bonus_team_enabled and locked) else None,
+                "bonus_team_seed": entry.bonus_team_seed if (rules.bonus_team_enabled and locked) else None,
+                "bonus_team_points": entry.bonus_team_points if rules.bonus_team_enabled else 0,
+                "bonus_team_eliminated": bool(entry.bonus_team_id and entry.bonus_team_id in eliminated_teams),
                 "round_points": [entry.round_points.get(str(r), 0) for r in range(1, 7)],
                 "can_inspect": can_inspect,
                 "show_tiebreaker": locked or is_own,
@@ -586,6 +621,7 @@ def bracket_save_rules_view(request, pool_id: int):
         rules.upset_bonus_mode = upset_mode
     rules.upset_bonus_points = _parse_int(request.POST.get("upset_bonus_points"), rules.upset_bonus_points, minimum=0, maximum=100)
     rules.upset_seed_multiplier = _parse_int(request.POST.get("upset_seed_multiplier"), rules.upset_seed_multiplier, minimum=1, maximum=25)
+    rules.bonus_team_enabled = request.POST.get("bonus_team_enabled") == "on"
 
     rules.tiebreaker_enabled = request.POST.get("tiebreaker_enabled") == "on"
     rules.max_entries_per_user = _parse_int(request.POST.get("max_entries_per_user"), rules.max_entries_per_user, minimum=1, maximum=10)
@@ -752,6 +788,9 @@ def render_survivor_picks(request, league: League, user_leagues, pool: Pool, lea
             }
         )
 
+    champ_game = get_championship_game(season) if rules.tiebreaker_championship_pick else None
+    champ_locked = bool(champ_game and now >= champ_game.kickoff)
+
     return render(
         request,
         "cfb/survivor_picks.html",
@@ -775,6 +814,8 @@ def render_survivor_picks(request, league: League, user_leagues, pool: Pool, lea
             "all_entry_picks": all_entry_picks,
             "can_add_entry": can_add_entry,
             "can_manage_this_league": can_manage,
+            "championship_game": champ_game,
+            "championship_locked": champ_locked,
         },
     )
 
@@ -804,9 +845,71 @@ def survivor_pick_submit_view(request, pool_id: int):
     picked_team = get_object_or_404(Team, pk=request.POST.get("team_id"), season=season)
     covers_next_day = request.POST.get("covers_next_day") in ("1", "true", "on", "yes")
 
+    rules = get_or_create_survivor_rules(pool, season)
+    if covers_next_day:
+        had_required_before = SurvivorPick.objects.filter(
+            entry=entry, day=day, covers_next_day=True
+        ).exists()
+    else:
+        had_required_before = (
+            SurvivorPick.objects.filter(entry=entry, day=day, covers_next_day=False).count()
+            >= rules.picks_per_day
+        )
+
+    target_day_id = day.id
     try:
-        submit_survivor_pick(entry, day, game, picked_team, covers_next_day=covers_next_day)
-        if covers_next_day:
+        now = timezone.now()
+        submit_survivor_pick(entry, day, game, picked_team, covers_next_day=covers_next_day, now=now)
+        is_complete_now = (
+            True
+            if covers_next_day
+            else SurvivorPick.objects.filter(entry=entry, day=day, covers_next_day=False).count()
+            >= rules.picks_per_day
+        )
+
+        # Auto-advance to the next open, unpicked day ONLY on first-time completion of this day
+        # (never when changing an already-completed day, and stay on Elite 8 Day 1 after 1st pick
+        # when 2-team combo is enabled so the user can still choose "+ Cover Day 2").
+        should_auto_advance = (
+            not had_required_before
+            and is_complete_now
+            and not (day.is_elite_8_day_1 and rules.allow_elite_8_same_day_combo and not covers_next_day)
+        )
+        next_open_day = None
+        if should_auto_advance:
+            active_days = get_active_survivor_days(rules)
+            passed_current = False
+            for cand in active_days:
+                if cand.id == day.id:
+                    passed_current = True
+                    continue
+                if not passed_current:
+                    continue
+                if is_day_covered_by_elite_8_combo(entry, cand):
+                    continue
+                c_games = get_games_for_survivor_day(cand)
+                if not c_games or not any(not is_pick_locked(rules, cand, g, now=now) for g in c_games):
+                    continue
+                cand_picks = SurvivorPick.objects.filter(
+                    entry=entry, day=cand, covers_next_day=False
+                ).count()
+                if cand_picks < rules.picks_per_day:
+                    next_open_day = cand
+                    break
+
+        if next_open_day is not None:
+            target_day_id = next_open_day.id
+            if covers_next_day:
+                messages.success(
+                    request,
+                    f"Added {picked_team.name} (covers Elite 8 Day 2) — moved to {next_open_day.name}.",
+                )
+            else:
+                messages.success(
+                    request,
+                    f"Picked {picked_team.name} for {day.name} — moved to {next_open_day.name}.",
+                )
+        elif covers_next_day:
             messages.success(
                 request,
                 f"Added {picked_team.name} as your 2nd Elite 8 Day 1 pick (covers Elite 8 Day 2).",
@@ -816,7 +919,39 @@ def survivor_pick_submit_view(request, pool_id: int):
     except SurvivorValidationError as exc:
         messages.error(request, str(exc))
 
-    return redirect(_pool_url("picks", pool, entry_id=entry.id, day_id=day.id))
+    return redirect(_pool_url("picks", pool, entry_id=entry.id, day_id=target_day_id))
+
+
+@login_required
+@require_POST
+def survivor_natty_tiebreak_view(request, pool_id: int):
+    pool = get_object_or_404(Pool.objects.select_related("league", "sport"), pk=pool_id, pool_type=Pool.POOL_TYPE_SURVIVOR)
+    if not _is_active_member(request.user, pool.league):
+        messages.error(request, "You are not an active member of this league.")
+        return redirect(_pool_url("picks", pool))
+
+    season = Season.get_active(sport=pool.sport)
+    if not season:
+        messages.error(request, "No active season.")
+        return redirect(_pool_url("picks", pool))
+
+    entry = get_object_or_404(
+        SurvivorEntry,
+        pk=request.POST.get("entry_id"),
+        pool=pool,
+        season=season,
+        user=request.user,
+    )
+    picked_team = get_object_or_404(Team, pk=request.POST.get("team_id"), season=season)
+    day_id = request.POST.get("day_id")
+
+    try:
+        submit_survivor_championship_tiebreak(entry, picked_team)
+        messages.success(request, f"Saved {picked_team.name} as your National Championship tiebreaker pick.")
+    except SurvivorValidationError as exc:
+        messages.error(request, str(exc))
+
+    return redirect(_pool_url("picks", pool, entry_id=entry.id, day_id=day_id))
 
 
 @login_required
@@ -885,11 +1020,14 @@ def render_survivor_standings(request, league: League, user_leagues, pool: Pool,
     can_manage = _can_manage_pool(request.user, pool)
     now = timezone.now()
 
+    champ_game = get_championship_game(season) if rules.tiebreaker_championship_pick else None
+    champ_locked = bool(champ_game and now >= champ_game.kickoff)
+
     entries = list(
         SurvivorEntry.objects.filter(pool=pool, season=season)
-        .select_related("user", "eliminated_on_day")
+        .select_related("user", "eliminated_on_day", "championship_tiebreak_team")
         .prefetch_related("picks__day", "picks__game", "picks__picked_team")
-        .order_by("rank", "-is_alive", "-days_survived", "strikes", "id")
+        .order_by("rank", "-is_alive", "-days_survived", "strikes", "-seed_total", "id")
     )
 
     standings_rows = []
@@ -913,7 +1051,14 @@ def render_survivor_standings(request, league: League, user_leagues, pool: Pool,
                 visible_picks.append({"pick": p, "visible": visible})
             cells.append({"status": "picks" if visible_picks else "empty", "picks": visible_picks})
 
-        standings_rows.append({"entry": entry, "cells": cells})
+        standings_rows.append(
+            {
+                "entry": entry,
+                "cells": cells,
+                "natty_team": entry.championship_tiebreak_team if champ_locked else None,
+                "has_natty_pick": bool(entry.championship_tiebreak_team_id),
+            }
+        )
 
     alive_count = sum(1 for e in entries if e.is_alive)
     payouts = _compute_simple_payouts(rules.entry_fee, len(entries), rules.payout_places)
@@ -934,6 +1079,8 @@ def render_survivor_standings(request, league: League, user_leagues, pool: Pool,
             "total_entries": len(entries),
             "payouts": payouts,
             "can_manage_this_league": can_manage,
+            "championship_game": champ_game,
+            "championship_locked": champ_locked,
         },
     )
 
@@ -1007,6 +1154,11 @@ def survivor_save_rules_view(request, pool_id: int):
     rules.force_hooks = request.POST.get("force_hooks") == "on"
     rules.require_pick_before_day_start = request.POST.get("require_pick_before_day_start") == "on"
     rules.auto_eliminate_missed_day = request.POST.get("auto_eliminate_missed_day") == "on"
+    rules.tiebreaker_seed_total = request.POST.get("tiebreaker_seed_total") == "on"
+    rules.tiebreaker_championship_pick = request.POST.get("tiebreaker_championship_pick") == "on"
+    requested_tb_order = (request.POST.get("tiebreaker_order") or rules.tiebreaker_order).strip()
+    if requested_tb_order in {c[0] for c in SurvivorRules.TB_ORDER_CHOICES}:
+        rules.tiebreaker_order = requested_tb_order
     rules.entry_fee = _parse_decimal(request.POST.get("entry_fee"), rules.entry_fee)
     rules.payout_places = _parse_payout_places(request, rules.payout_places)
     rules.save()

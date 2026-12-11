@@ -175,12 +175,20 @@ def _resolve_user_league(request, include_inactive=False):
     user_leagues = _user_leagues_qs(request.user, include_inactive=include_inactive)
     pool_id = request.GET.get("pool_id") or request.POST.get("pool_id")
     league_id = request.GET.get("league_id") or request.POST.get("league_id")
+    league = None
     if league_id:
-        league = user_leagues.filter(pk=league_id).first()
-    elif pool_id:
-        pool_obj = Pool.objects.filter(pk=pool_id).select_related("league").first()
-        league = user_leagues.filter(pk=pool_obj.league_id).first() if pool_obj else user_leagues.first()
-    else:
+        try:
+            league = user_leagues.filter(pk=int(league_id)).first()
+        except (TypeError, ValueError):
+            league = None
+    if league is None and pool_id:
+        try:
+            pool_obj = Pool.objects.filter(pk=int(pool_id)).select_related("league").first()
+        except (TypeError, ValueError):
+            pool_obj = None
+        if pool_obj:
+            league = user_leagues.filter(pk=pool_obj.league_id).first()
+    if league is None:
         league = user_leagues.first()
     return league, user_leagues
 
@@ -2124,7 +2132,7 @@ def standings_what_if_view(request):
     league_id = body.get("league_id") or request.GET.get("league_id")
     user_leagues = _user_leagues_qs(request.user)
     if league_id:
-        league = user_leagues.filter(pk=league_id).first()
+        league = user_leagues.filter(pk=league_id).first() or user_leagues.first()
     else:
         league = user_leagues.first()
 
@@ -2507,9 +2515,13 @@ def settings_view(request):
 
     manageable_leagues = _managed_leagues_qs(request.user)
     league_id = request.GET.get("league_id")
+    league = None
     if league_id:
-        league = manageable_leagues.filter(pk=league_id).first()
-    else:
+        try:
+            league = manageable_leagues.filter(pk=int(league_id)).first()
+        except (TypeError, ValueError):
+            league = None
+    if league is None:
         league = manageable_leagues.first()
     
     if not league:

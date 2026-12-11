@@ -54,32 +54,48 @@
                     </p>
                 </div>
                 {% if current_league %}
-                <div class="flex flex-wrap items-center gap-2">
-                    {% if user_leagues.count > 1 %}
-                    <select class="select select-bordered select-primary w-full md:w-auto" data-league-selector onchange="window.location.href='/?league_id=' + this.value">
-                        {% for league in user_leagues %}
-                        <option value="{{ league.id }}" {% if league.id == current_league.id %}selected{% endif %}>
-                            {{ league.name }}
-                        </option>
-                        {% endfor %}
-                    </select>
-                    {% else %}
-                    <div class="badge badge-primary badge-lg">{{ current_league.name }}</div>
-                    {% endif %}
-                    {% if league_pools|length > 1 %}
-                    <select class="select select-bordered select-secondary w-full md:w-auto" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool" onchange="window.location.href='/?league_id={{ current_league.id }}&pool_id=' + this.value">
-                        {% for p in league_pools %}
-                        <option value="{{ p.id }}" {% if current_pool and p.id == current_pool.id %}selected{% endif %}>
-                            {{ p.display_name }}
-                        </option>
-                        {% endfor %}
-                    </select>
-                    {% elif current_pool %}
-                    <div class="badge badge-outline badge-lg gap-1">
-                        <i class="fas {{ current_pool.sport.icon }}"></i>
-                        {{ current_pool.display_name }}
+                <div class="w-full md:w-auto flex flex-col sm:flex-row sm:items-center md:justify-end gap-2">
+                    {% if user_leagues.count > 1 or league_pools|length > 1 %}
+                    <div class="grid {% if user_leagues.count > 1 and league_pools|length > 1 %}grid-cols-2{% else %}grid-cols-1{% endif %} md:flex gap-2 w-full md:w-auto">
+                        {% if user_leagues.count > 1 %}
+                        <select class="select select-bordered select-primary select-sm md:select-md w-full md:w-auto min-w-0" data-league-selector onchange="window.location.href='/?league_id=' + this.value">
+                            {% for league in user_leagues %}
+                            <option value="{{ league.id }}" {% if league.id == current_league.id %}selected{% endif %}>
+                                {{ league.name }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                        {% endif %}
+                        {% if league_pools|length > 1 %}
+                        <select class="select select-bordered select-secondary select-sm md:select-md w-full md:w-auto min-w-0" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool" onchange="window.location.href='/?league_id={{ current_league.id }}&pool_id=' + this.value">
+                            {% for p in league_pools %}
+                            <option value="{{ p.id }}" {% if current_pool and p.id == current_pool.id %}selected{% endif %}>
+                                {{ p.display_name }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                        {% endif %}
                     </div>
                     {% endif %}
+                    {% if user_leagues.count <= 1 or league_pools|length <= 1 %}
+                    <div class="flex flex-wrap items-center gap-2">
+                        {% if user_leagues.count <= 1 %}
+                        <div class="badge badge-primary badge-lg">{{ current_league.name }}</div>
+                        {% endif %}
+                        {% if league_pools|length <= 1 and current_pool %}
+                        <div class="badge badge-outline badge-lg gap-1">
+                            <i class="fas {{ current_pool.sport.icon }}"></i>
+                            {{ current_pool.display_name }}
+                        </div>
+                        {% endif %}
+                    </div>
+                    {% endif %}
+                </div>
+                {% else %}
+                <div class="w-full md:w-auto flex flex-wrap gap-2">
+                    <a href="/leagues/" class="btn btn-primary btn-sm w-full sm:w-auto">
+                        <i class="fas fa-users-cog mr-1"></i>View / Join Leagues
+                    </a>
                 </div>
                 {% endif %}
             </div>

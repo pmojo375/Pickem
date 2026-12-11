@@ -1570,6 +1570,10 @@ class BracketRules(models.Model):
         default=1,
         help_text="Multiplier for (winner_seed - loser_seed) when mode is Seed Difference Bonus.",
     )
+    bonus_team_enabled = models.BooleanField(
+        default=False,
+        help_text="Allow each bracket to select one Bonus Team before lock; each win by that team awards its seed value in bonus points.",
+    )
 
     # Tiebreaker & entries
     tiebreaker_enabled = models.BooleanField(
@@ -1706,6 +1710,15 @@ class BracketEntry(models.Model):
     entry_number = models.PositiveSmallIntegerField(default=1)
     name = models.CharField(max_length=100, blank=True, default="")
     championship_total_points_guess = models.PositiveIntegerField(null=True, blank=True)
+    bonus_team = models.ForeignKey(
+        Team,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="bracket_bonus_entries",
+        help_text="Selected Bonus Team whose tournament wins award its seed value in bonus points.",
+    )
+    bonus_team_seed = models.PositiveSmallIntegerField(null=True, blank=True)
     is_submitted = models.BooleanField(default=False)
     submitted_at = models.DateTimeField(null=True, blank=True)
 
@@ -1713,6 +1726,7 @@ class BracketEntry(models.Model):
     points = models.IntegerField(default=0)
     base_points = models.IntegerField(default=0)
     upset_bonus_points = models.IntegerField(default=0)
+    bonus_team_points = models.IntegerField(default=0)
     max_possible_points = models.IntegerField(default=0)
     correct_picks = models.PositiveIntegerField(default=0)
     incorrect_picks = models.PositiveIntegerField(default=0)
@@ -1791,6 +1805,13 @@ class SurvivorRules(models.Model):
         (SLATE_MODE_MULTI_DAY, "Custom Multi-Day Window (Regular Season)"),
     ]
 
+    TB_ORDER_NATTY_THEN_SEED = "natty_then_seed"
+    TB_ORDER_SEED_THEN_NATTY = "seed_then_natty"
+    TB_ORDER_CHOICES = [
+        (TB_ORDER_NATTY_THEN_SEED, "Championship Pick, then Seed Total"),
+        (TB_ORDER_SEED_THEN_NATTY, "Seed Total, then Championship Pick"),
+    ]
+
     pool = models.ForeignKey(Pool, on_delete=models.CASCADE, related_name="survivor_rules")
     league = models.ForeignKey(League, on_delete=models.CASCADE, related_name="survivor_rules")
     season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="survivor_rules")
@@ -1841,6 +1862,20 @@ class SurvivorRules(models.Model):
     auto_eliminate_missed_day = models.BooleanField(
         default=True,
         help_text="Count a missed slate with no valid pick as a strike once all games on that slate have started.",
+    )
+    tiebreaker_seed_total = models.BooleanField(
+        default=True,
+        help_text="Break survivor ties using the sum of seeds of winning picks (higher seed total wins).",
+    )
+    tiebreaker_championship_pick = models.BooleanField(
+        default=False,
+        help_text="Break survivor ties by picking the National Championship winner once the Championship matchup is set.",
+    )
+    tiebreaker_order = models.CharField(
+        max_length=24,
+        choices=TB_ORDER_CHOICES,
+        default=TB_ORDER_NATTY_THEN_SEED,
+        help_text="Tiebreaker priority when both Seed Total and Championship Pick tiebreakers are enabled.",
     )
 
     entry_fee = models.DecimalField(max_digits=8, decimal_places=2, default=0)
@@ -1960,6 +1995,23 @@ class SurvivorEntry(models.Model):
     )
     days_survived = models.PositiveSmallIntegerField(default=0)
     highest_seed_picked = models.PositiveSmallIntegerField(default=0)
+    seed_total = models.PositiveIntegerField(
+        default=0,
+        help_text="Sum of seeds of winning picks across the tournament.",
+    )
+    championship_tiebreak_team = models.ForeignKey(
+        Team,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="survivor_natty_tiebreak_entries",
+        help_text="Selected National Championship winner for Survivor tiebreaker.",
+    )
+    championship_tiebreak_correct = models.BooleanField(
+        null=True,
+        blank=True,
+        help_text="Whether the entry's Championship tiebreaker pick won the National Championship.",
+    )
     rank = models.PositiveIntegerField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -1967,7 +2019,7 @@ class SurvivorEntry(models.Model):
 
     class Meta:
         unique_together = ("pool", "season", "user", "entry_number")
-        ordering = ["-is_alive", "-days_survived", "strikes", "-highest_seed_picked", "id"]
+        ordering = ["-is_alive", "-days_survived", "strikes", "-seed_total", "-highest_seed_picked", "id"]
         indexes = [
             models.Index(fields=["pool", "season", "is_alive"]),
         ]

@@ -595,10 +595,66 @@ def remove_survivor_pick(entry: SurvivorEntry, pick_id: int, *, now=None) -> Non
     grade_and_rank_survivor_pool(entry.pool, entry.season, now=now)
 
 
+def get_championship_game(season: Season) -> Optional[Game]:
+    """Return the NCAA National Championship Game for `season` once matchups are set."""
+    champ = (
+        Game.objects.filter(
+            season=season,
+            tournament__iexact="NCAA",
+            tournament_round__iexact="Championship",
+        )
+        .select_related("home_team", "away_team")
+        .order_by("kickoff", "id")
+        .first()
+    )
+    if champ:
+        return champ
+    from cfb.models import BracketSlot
+
+    slot = (
+        BracketSlot.objects.filter(season=season, slot_code="CHAMP", game__isnull=False)
+        .select_related("game__home_team", "game__away_team")
+        .first()
+    )
+    return slot.game if slot else None
+
+
+@transaction.atomic
+def submit_survivor_championship_tiebreak(
+    entry: SurvivorEntry,
+    picked_team: Team,
+    *,
+    now=None,
+) -> SurvivorEntry:
+    """Save a member's National Championship tiebreaker pick once the Championship matchup is set."""
+    now = now or timezone.now()
+    rules = get_or_create_survivor_rules(entry.pool, entry.season)
+    if not rules.tiebreaker_championship_pick:
+        raise SurvivorValidationError("Championship tiebreaker is not enabled for this survivor pool.")
+
+    champ_game = get_championship_game(entry.season)
+    if not champ_game:
+        raise SurvivorValidationError("The National Championship matchup is not set yet.")
+    if now >= champ_game.kickoff:
+        raise SurvivorValidationError("The National Championship tiebreaker pick is already locked.")
+    if picked_team.pk not in (champ_game.home_team_id, champ_game.away_team_id):
+        raise SurvivorValidationError("Selected team is not playing in the National Championship.")
+
+    entry.championship_tiebreak_team = picked_team
+    entry.save(update_fields=["championship_tiebreak_team", "updated_at"])
+    grade_and_rank_survivor_pool(entry.pool, entry.season, now=now)
+    entry.refresh_from_db()
+    return entry
+
+
 def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int:
     """
-    Recompute pick outcomes, strikes, survival, and leaderboard ranks for all entries
-    in a Survivor pool (works across tournament daily, period/weekly, and multi-day modes).
+    Recompute pick outcomes, strikes, survival, seed totals, championship tiebreakers,
+    and leaderboard ranks for all entries in a Survivor pool.
+
+    When `allow_elite_8_same_day_combo` is enabled and both Elite 8 Day 1 & Day 2 exist,
+    the two Elite 8 days are evaluated as a single combined Elite 8 period so a Saturday
+    loss and a Sunday loss tie on `days_survived` (players have no control over game order).
     """
     now = now or timezone.now()
     rules = get_or_create_survivor_rules(pool, season)
@@ -614,9 +670,33 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
         else:
             day_all_started[d.pk] = all(now >= g.kickoff for g in d_games)
 
+    e8_day_1 = next((d for d in days if d.is_elite_8_day_1), None)
+    e8_day_2 = next((d for d in days if d.is_elite_8_day_2), None)
+    combine_elite_8_period = bool(
+        rules.slate_mode == SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY
+        and rules.allow_elite_8_same_day_combo
+        and e8_day_1 is not None
+        and e8_day_2 is not None
+    )
+
+    champ_game = get_championship_game(season) if rules.tiebreaker_championship_pick else None
+    champ_winner_id: Optional[int] = None
+    if (
+        champ_game
+        and champ_game.is_final
+        and champ_game.home_score is not None
+        and champ_game.away_score is not None
+        and champ_game.home_score != champ_game.away_score
+    ):
+        champ_winner_id = (
+            champ_game.home_team_id
+            if champ_game.home_score > champ_game.away_score
+            else champ_game.away_team_id
+        )
+
     entries = list(
         SurvivorEntry.objects.filter(pool=pool, season=season)
-        .select_related("user")
+        .select_related("user", "championship_tiebreak_team")
         .prefetch_related("picks__game", "picks__day")
     )
     if not entries:
@@ -626,6 +706,7 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
         picks_by_day: Dict[int, List[SurvivorPick]] = defaultdict(list)
         picks_to_update: List[SurvivorPick] = []
         highest_seed = 0
+        seed_total = 0
 
         for pick in entry.picks.all():
             picks_by_day[pick.day_id].append(pick)
@@ -640,6 +721,8 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
             if pick.is_correct != outcome:
                 pick.is_correct = outcome
                 picks_to_update.append(pick)
+            if pick.picked_seed and pick.game.is_final and outcome is True:
+                seed_total += int(pick.picked_seed)
 
         if picks_to_update:
             SurvivorPick.objects.bulk_update(picks_to_update, ["is_correct"])
@@ -647,39 +730,76 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
         strikes = 0
         days_survived = 0
         eliminated_on_day: Optional[SurvivorDay] = None
-        elite_8_day_2_covered_by_combo = False
-        elite_8_combo_survived = False
 
         for d in days:
             if eliminated_on_day is not None:
                 break
 
+            # Combined Elite 8 period (Sat + Sun graded together as one period)
+            if combine_elite_8_period and d.pk == e8_day_1.pk:
+                d1_picks = picks_by_day.get(e8_day_1.pk, [])
+                d1_std = [p for p in d1_picks if not p.covers_next_day]
+                d1_combo = [p for p in d1_picks if p.covers_next_day]
+                d2_picks = [p for p in picks_by_day.get(e8_day_2.pk, []) if not p.covers_next_day]
+
+                if d1_combo:
+                    all_e8_picks = d1_std + d1_combo
+                    losses = sum(1 for p in all_e8_picks if p.is_correct is False)
+                    if losses:
+                        strikes += losses
+                    if rules.auto_eliminate_missed_day and day_all_started.get(e8_day_1.pk) and len(all_e8_picks) < 2:
+                        strikes += 1
+                    if strikes >= rules.strikes_allowed:
+                        eliminated_on_day = e8_day_1
+                        continue
+                    wins = sum(1 for p in all_e8_picks if p.game.is_final and p.is_correct is not False)
+                    if len(all_e8_picks) >= 2 and wins == len(all_e8_picks):
+                        days_survived += 2
+                    elif rules.strikes_allowed > 1 and wins > 0:
+                        days_survived += wins
+                else:
+                    d1_losses = sum(1 for p in d1_std if p.is_correct is False)
+                    d1_missed = (
+                        rules.auto_eliminate_missed_day
+                        and day_all_started.get(e8_day_1.pk)
+                        and len(d1_std) < rules.picks_per_day
+                    )
+                    strikes += d1_losses + (1 if d1_missed else 0)
+                    if strikes >= rules.strikes_allowed:
+                        # Saturday elimination ends the combined Elite 8 period with no bonus days_survived
+                        eliminated_on_day = e8_day_1
+                        continue
+
+                    d2_losses = sum(1 for p in d2_picks if p.is_correct is False)
+                    d2_missed = (
+                        rules.auto_eliminate_missed_day
+                        and day_all_started.get(e8_day_2.pk)
+                        and len(d2_picks) < rules.picks_per_day
+                    )
+                    strikes += d2_losses + (1 if d2_missed else 0)
+                    if strikes >= rules.strikes_allowed:
+                        # Sunday elimination ties Saturday elimination on days_survived since both days form one period
+                        eliminated_on_day = e8_day_2
+                        continue
+
+                    d1_survived = len(d1_std) >= rules.picks_per_day and all(
+                        p.game.is_final and p.is_correct is not False for p in d1_std
+                    )
+                    d2_survived = len(d2_picks) >= rules.picks_per_day and all(
+                        p.game.is_final and p.is_correct is not False for p in d2_picks
+                    )
+                    if d1_survived and d2_survived:
+                        days_survived += 2
+                    elif rules.strikes_allowed > 1 and (d1_survived or d2_survived):
+                        days_survived += int(d1_survived) + int(d2_survived)
+                continue
+
+            if combine_elite_8_period and d.pk == e8_day_2.pk:
+                # Already evaluated together with Elite 8 Day 1 above
+                continue
+
             d_picks = picks_by_day.get(d.pk, [])
             std_picks = [p for p in d_picks if not p.covers_next_day]
-            combo_picks = [p for p in d_picks if p.covers_next_day]
-
-            if d.is_elite_8_day_2 and elite_8_day_2_covered_by_combo:
-                if elite_8_combo_survived:
-                    days_survived += 1
-                continue
-
-            if d.is_elite_8_day_1 and combo_picks and rules.allow_elite_8_same_day_combo:
-                elite_8_day_2_covered_by_combo = True
-                all_picks = std_picks + combo_picks
-                losses = sum(1 for p in all_picks if p.is_correct is False)
-                if losses:
-                    strikes += losses
-                    if strikes >= rules.strikes_allowed:
-                        eliminated_on_day = d
-                        continue
-                if len(all_picks) >= 2 and all(p.game.is_final and p.is_correct is not False for p in all_picks):
-                    days_survived += 1
-                    elite_8_combo_survived = True
-                elif rules.auto_eliminate_missed_day and day_all_started.get(d.pk) and len(all_picks) < 2:
-                    strikes += 1
-                    if strikes >= rules.strikes_allowed:
-                        eliminated_on_day = d
-                continue
 
             losses = sum(1 for p in std_picks if p.is_correct is False)
             if losses:
@@ -701,20 +821,36 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
         entry.eliminated_on_day = eliminated_on_day if not entry.is_alive else None
         entry.days_survived = days_survived
         entry.highest_seed_picked = highest_seed
+        entry.seed_total = seed_total
+        if champ_winner_id is not None and entry.championship_tiebreak_team_id:
+            entry.championship_tiebreak_correct = entry.championship_tiebreak_team_id == champ_winner_id
+        else:
+            entry.championship_tiebreak_correct = None
 
-    entries.sort(
-        key=lambda e: (
+    def _rank_signature(e: SurvivorEntry):
+        eff_strikes = e.strikes if e.is_alive else min(e.strikes, rules.strikes_allowed)
+        sig_parts: List[Any] = [
             0 if e.is_alive else 1,
             -e.days_survived,
-            e.strikes,
-            -e.highest_seed_picked,
-            e.pk,
+            eff_strikes,
+        ]
+        tb_order = (
+            ("seed", "natty")
+            if rules.tiebreaker_order == SurvivorRules.TB_ORDER_SEED_THEN_NATTY
+            else ("natty", "seed")
         )
-    )
+        for tb in tb_order:
+            if tb == "natty" and rules.tiebreaker_championship_pick and champ_winner_id is not None:
+                sig_parts.append(0 if e.championship_tiebreak_correct is True else 1)
+            elif tb == "seed" and rules.tiebreaker_seed_total:
+                sig_parts.append(-e.seed_total)
+        return tuple(sig_parts)
+
+    entries.sort(key=lambda e: (_rank_signature(e), e.pk))
     prev_sig = None
     current_rank = 0
     for idx, entry in enumerate(entries, start=1):
-        sig = (entry.is_alive, entry.days_survived, entry.strikes, entry.highest_seed_picked)
+        sig = _rank_signature(entry)
         if sig != prev_sig:
             current_rank = idx
             prev_sig = sig
@@ -722,7 +858,16 @@ def grade_and_rank_survivor_pool(pool: Pool, season: Season, *, now=None) -> int
 
     SurvivorEntry.objects.bulk_update(
         entries,
-        ["strikes", "is_alive", "eliminated_on_day", "days_survived", "highest_seed_picked", "rank"],
+        [
+            "strikes",
+            "is_alive",
+            "eliminated_on_day",
+            "days_survived",
+            "highest_seed_picked",
+            "seed_total",
+            "championship_tiebreak_correct",
+            "rank",
+        ],
     )
     return len(entries)
 

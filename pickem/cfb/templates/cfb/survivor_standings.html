@@ -15,23 +15,27 @@
             </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-            {% if user_leagues.count > 1 %}
-            <select class="select select-bordered select-primary select-sm" data-league-selector>
-                {% for lg in user_leagues %}
-                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
-                {% endfor %}
-            </select>
+        <div class="w-full md:w-auto flex flex-col sm:flex-row sm:items-center md:justify-end gap-2">
+            {% if user_leagues.count > 1 or league_pools|length > 1 %}
+            <div class="grid {% if user_leagues.count > 1 and league_pools|length > 1 %}grid-cols-2{% else %}grid-cols-1{% endif %} md:flex gap-2 w-full md:w-auto">
+                {% if user_leagues.count > 1 %}
+                <select class="select select-bordered select-primary select-sm w-full md:w-auto min-w-0" data-league-selector>
+                    {% for lg in user_leagues %}
+                    <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                {% if league_pools|length > 1 %}
+                <select class="select select-bordered select-secondary select-sm w-full md:w-auto min-w-0" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                    {% for p in league_pools %}
+                    <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
             {% endif %}
-            {% if league_pools|length > 1 %}
-            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
-                {% for p in league_pools %}
-                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
-                {% endfor %}
-            </select>
-            {% endif %}
-            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary btn-sm">
-                <i class="fas fa-shield-halved mr-1"></i>Make Pick
+            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary btn-sm w-full sm:w-auto flex-nowrap whitespace-nowrap gap-1">
+                <i class="fas fa-shield-halved"></i><span>Make Pick</span>
             </a>
         </div>
     </div>
@@ -58,20 +62,51 @@
     {% endif %}
 
     <div class="card bg-base-100 shadow-xl">
-        <div class="px-4 py-2.5 border-b border-base-300 text-xs text-base-content/60 flex items-center gap-2">
-            <i class="fas fa-lock text-warning"></i>
-            <span>Survivor picks stay hidden until each game/slate locks.</span>
+        <div class="px-4 py-2.5 border-b border-base-300 text-xs text-base-content/60 flex flex-wrap items-center justify-between gap-2">
+            <span class="flex items-center gap-2">
+                <i class="fas fa-lock text-warning"></i>
+                <span>Survivor picks stay hidden until each game/slate locks.</span>
+            </span>
+            {% if rules.tiebreaker_seed_total or rules.tiebreaker_championship_pick %}
+            <span class="flex flex-wrap items-center gap-1.5">
+                <span class="font-semibold">Tiebreakers:</span>
+                {% if rules.tiebreaker_championship_pick and rules.tiebreaker_seed_total %}
+                    {% if rules.tiebreaker_order == 'seed_then_natty' %}
+                    <span class="badge badge-outline badge-xs">1. Seed Total</span>
+                    <span class="badge badge-outline badge-xs">2. Championship Pick</span>
+                    {% else %}
+                    <span class="badge badge-outline badge-xs">1. Championship Pick</span>
+                    <span class="badge badge-outline badge-xs">2. Seed Total</span>
+                    {% endif %}
+                {% elif rules.tiebreaker_championship_pick %}
+                    <span class="badge badge-outline badge-xs">Championship Pick</span>
+                {% elif rules.tiebreaker_seed_total %}
+                    <span class="badge badge-outline badge-xs">Seed Total</span>
+                {% endif %}
+            </span>
+            {% endif %}
         </div>
         <div class="card-body p-0">
             <div class="overflow-x-auto">
-                <table class="table table-zebra w-full">
+                <table class="table table-zebra table-sm md:table-md w-full">
                     <thead>
                         <tr>
-                            <th>Rank</th>
-                            <th>Entry / Member</th>
-                            <th>Status</th>
-                            <th class="text-center">Survived</th>
-                            <th class="text-center">Strikes</th>
+                            <th class="whitespace-nowrap">Rank</th>
+                            <th class="min-w-[140px]">Entry / Member</th>
+                            <th class="whitespace-nowrap">Status</th>
+                            <th class="text-center whitespace-nowrap">Survived</th>
+                            <th class="text-center whitespace-nowrap">Strikes</th>
+                            <th class="text-center whitespace-nowrap" title="Sum of seeds of winning picks">
+                                Seed Total
+                                {% if rules.tiebreaker_seed_total %}
+                                <span class="badge badge-ghost badge-xs ml-0.5">TB</span>
+                                {% endif %}
+                            </th>
+                            {% if rules.tiebreaker_championship_pick %}
+                            <th class="text-center whitespace-nowrap" title="National Championship tiebreaker pick">
+                                Natty TB
+                            </th>
+                            {% endif %}
                             {% for d in days %}
                             <th class="text-center text-xs whitespace-nowrap">
                                 <div>{{ d.tournament_round|default:d.name }}</div>
@@ -83,29 +118,49 @@
                     <tbody>
                         {% for row in standings_rows %}
                         <tr class="{% if row.entry.user_id == request.user.id %}bg-primary/10{% endif %} {% if not row.entry.is_alive %}opacity-75{% endif %}">
-                            <td class="font-bold">#{{ row.entry.rank|default:"—" }}</td>
-                            <td>
+                            <td class="font-bold whitespace-nowrap">#{{ row.entry.rank|default:"—" }}</td>
+                            <td class="min-w-[140px]">
                                 <div class="font-semibold">{{ row.entry.display_name }}</div>
                                 <div class="text-xs text-base-content/60">{{ row.entry.user.username }}</div>
                             </td>
-                            <td>
+                            <td class="whitespace-nowrap">
                                 {% if row.entry.is_alive %}
                                 <span class="badge badge-success badge-sm">Alive</span>
                                 {% else %}
                                 <span class="badge badge-error badge-sm">Out</span>
                                 {% endif %}
                             </td>
-                            <td class="text-center font-bold">{{ row.entry.days_survived }}</td>
-                            <td class="text-center">{{ row.entry.strikes }}/{{ rules.strikes_allowed }}</td>
+                            <td class="text-center font-bold whitespace-nowrap">{{ row.entry.days_survived }}</td>
+                            <td class="text-center whitespace-nowrap">{{ row.entry.strikes }}/{{ rules.strikes_allowed }}</td>
+                            <td class="text-center font-semibold font-mono whitespace-nowrap">{{ row.entry.seed_total }}</td>
+                            {% if rules.tiebreaker_championship_pick %}
+                            <td class="text-center text-xs whitespace-nowrap">
+                                {% if not championship_locked %}
+                                    {% if row.has_natty_pick %}
+                                    <span class="badge badge-ghost badge-xs gap-1 opacity-70 whitespace-nowrap" title="Hidden until Championship tipoff">
+                                        <i class="fas fa-lock"></i><span>Hidden</span>
+                                    </span>
+                                    {% else %}
+                                    <span class="opacity-30">—</span>
+                                    {% endif %}
+                                {% elif row.natty_team %}
+                                <span class="badge badge-xs {% if row.entry.championship_tiebreak_correct == True %}badge-success{% elif row.entry.championship_tiebreak_correct == False %}badge-error{% else %}badge-outline{% endif %} whitespace-nowrap">
+                                    {{ row.natty_team.abbreviation|default:row.natty_team.name }}
+                                </span>
+                                {% else %}
+                                <span class="opacity-30">—</span>
+                                {% endif %}
+                            </td>
+                            {% endif %}
                             {% for cell in row.cells %}
                             <td class="text-center text-xs whitespace-nowrap">
                                 {% if cell.status == 'covered' %}
-                                <span class="badge badge-accent badge-xs">Covered (Day 1)</span>
+                                <span class="badge badge-accent badge-xs whitespace-nowrap">Covered (Day 1)</span>
                                 {% elif cell.picks %}
                                 <div class="flex flex-col gap-1 items-center">
                                     {% for item in cell.picks %}
                                         {% if item.visible %}
-                                        <span class="badge badge-xs {% if item.pick.is_correct == True %}badge-success{% elif item.pick.is_correct == False %}badge-error{% else %}badge-outline{% endif %}">
+                                        <span class="badge badge-xs whitespace-nowrap {% if item.pick.is_correct == True %}badge-success{% elif item.pick.is_correct == False %}badge-error{% else %}badge-outline{% endif %}">
                                             {% if item.pick.picked_seed %}#{{ item.pick.picked_seed }} {% endif %}{{ item.pick.picked_team.abbreviation|default:item.pick.picked_team.name }}
                                             {% if item.pick.covers_next_day %} (+D2){% endif %}
                                         </span>
@@ -122,7 +177,7 @@
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="15" class="text-center py-8 text-base-content/60">No survivor entries yet.</td>
+                            <td colspan="17" class="text-center py-8 text-base-content/60">No survivor entries yet.</td>
                         </tr>
                         {% endfor %}
                     </tbody>
