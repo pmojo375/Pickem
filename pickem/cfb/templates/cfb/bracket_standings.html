@@ -16,23 +16,27 @@
             </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-            {% if user_leagues.count > 1 %}
-            <select class="select select-bordered select-primary select-sm" data-league-selector>
-                {% for lg in user_leagues %}
-                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
-                {% endfor %}
-            </select>
+        <div class="w-full md:w-auto flex flex-col sm:flex-row sm:items-center md:justify-end gap-2">
+            {% if user_leagues.count > 1 or league_pools|length > 1 %}
+            <div class="grid {% if user_leagues.count > 1 and league_pools|length > 1 %}grid-cols-2{% else %}grid-cols-1{% endif %} md:flex gap-2 w-full md:w-auto">
+                {% if user_leagues.count > 1 %}
+                <select class="select select-bordered select-primary select-sm w-full md:w-auto min-w-0" data-league-selector>
+                    {% for lg in user_leagues %}
+                    <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                {% if league_pools|length > 1 %}
+                <select class="select select-bordered select-secondary select-sm w-full md:w-auto min-w-0" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                    {% for p in league_pools %}
+                    <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
             {% endif %}
-            {% if league_pools|length > 1 %}
-            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
-                {% for p in league_pools %}
-                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
-                {% endfor %}
-            </select>
-            {% endif %}
-            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary btn-sm">
-                <i class="fas fa-sitemap mr-1"></i>My Bracket
+            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary btn-sm w-full sm:w-auto flex-nowrap whitespace-nowrap gap-1">
+                <i class="fas fa-sitemap"></i><span>My Bracket</span>
             </a>
         </div>
     </div>
@@ -48,7 +52,7 @@
     <div class="alert bg-base-100 border border-base-300 shadow-sm mb-4 text-sm">
         <i class="fas fa-lock text-warning"></i>
         <span>
-            Other members' brackets, selected Champions, and tiebreakers are hidden until the tournament locks{% if lock_time %} ({{ lock_time|date:"M j, g:i A T" }}){% endif %}.
+            Other members' brackets, selected Champions{% if rules.bonus_team_enabled %}, Bonus Teams{% endif %}, and tiebreakers are hidden until the tournament locks{% if lock_time %} ({{ lock_time|date:"M j, g:i A T" }}){% endif %}.
         </span>
     </div>
     {% endif %}
@@ -70,34 +74,37 @@
     <div class="card bg-base-100 shadow-xl">
         <div class="card-body p-0">
             <div class="overflow-x-auto">
-                <table class="table table-zebra w-full">
+                <table class="table table-zebra table-sm md:table-md w-full">
                     <thead>
                         <tr>
-                            <th>Rank</th>
-                            <th>Bracket / Member</th>
-                            <th class="text-right">Points</th>
-                            <th class="text-right">Max</th>
+                            <th class="whitespace-nowrap">Rank</th>
+                            <th class="min-w-[155px]">Bracket / Member</th>
+                            <th class="text-right whitespace-nowrap">Points</th>
+                            <th class="text-right whitespace-nowrap">Max</th>
                             {% if rules.upset_bonus_mode != 'none' %}
-                            <th class="text-right">Upset</th>
+                            <th class="text-right whitespace-nowrap">Upset</th>
                             {% endif %}
-                            <th class="text-right hidden md:table-cell">R64</th>
-                            <th class="text-right hidden md:table-cell">R32</th>
-                            <th class="text-right hidden md:table-cell">S16</th>
-                            <th class="text-right hidden md:table-cell">E8</th>
-                            <th class="text-right hidden md:table-cell">F4</th>
-                            <th class="text-right hidden md:table-cell">Champ</th>
-                            <th>Champion</th>
+                            {% if rules.bonus_team_enabled %}
+                            <th class="whitespace-nowrap">Bonus Team</th>
+                            {% endif %}
+                            <th class="text-right hidden md:table-cell whitespace-nowrap">R64</th>
+                            <th class="text-right hidden md:table-cell whitespace-nowrap">R32</th>
+                            <th class="text-right hidden md:table-cell whitespace-nowrap">S16</th>
+                            <th class="text-right hidden md:table-cell whitespace-nowrap">E8</th>
+                            <th class="text-right hidden md:table-cell whitespace-nowrap">F4</th>
+                            <th class="text-right hidden md:table-cell whitespace-nowrap">Champ</th>
+                            <th class="whitespace-nowrap">Champion</th>
                             {% if rules.tiebreaker_enabled %}
-                            <th class="text-right">TB</th>
+                            <th class="text-right whitespace-nowrap">TB</th>
                             {% endif %}
-                            <th class="text-right">Bracket</th>
+                            <th class="text-right whitespace-nowrap">Bracket</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for row in standings_rows %}
                         <tr class="{% if row.is_own %}bg-primary/10{% endif %}">
-                            <td class="font-bold">#{{ row.entry.rank|default:"—" }}</td>
-                            <td>
+                            <td class="font-bold whitespace-nowrap">#{{ row.entry.rank|default:"—" }}</td>
+                            <td class="min-w-[155px]">
                                 {% if row.can_inspect %}
                                 <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="font-semibold link link-hover text-base-content">
                                     {{ row.entry.display_name }}
@@ -108,24 +115,42 @@
                                 <div class="text-xs text-base-content/60 flex flex-wrap items-center gap-1.5 mt-0.5">
                                     <span>{{ row.entry.user.username }}</span>
                                     {% if row.is_incomplete %}
-                                    <span class="badge badge-warning badge-xs font-semibold">Incomplete ({{ row.picks_count }}/63)</span>
+                                    <span class="badge badge-warning badge-xs font-semibold whitespace-nowrap">Incomplete ({{ row.picks_count }}/63)</span>
                                     {% else %}
-                                    <span>· 63/63 picks</span>
+                                    <span class="whitespace-nowrap">· 63/63 picks</span>
                                     {% endif %}
                                 </div>
                             </td>
-                            <td class="text-right font-bold text-primary text-lg">{{ row.entry.points }}</td>
-                            <td class="text-right text-base-content/70">{{ row.entry.max_possible_points }}</td>
+                            <td class="text-right font-bold text-primary text-base md:text-lg whitespace-nowrap">{{ row.entry.points }}</td>
+                            <td class="text-right text-base-content/70 whitespace-nowrap">{{ row.entry.max_possible_points }}</td>
                             {% if rules.upset_bonus_mode != 'none' %}
-                            <td class="text-right text-warning font-semibold">+{{ row.entry.upset_bonus_points }}</td>
+                            <td class="text-right text-warning font-semibold whitespace-nowrap">+{{ row.entry.upset_bonus_points }}</td>
+                            {% endif %}
+                            {% if rules.bonus_team_enabled %}
+                            <td class="whitespace-nowrap">
+                                {% if not is_locked %}
+                                <span class="badge badge-ghost badge-xs gap-1 opacity-70 whitespace-nowrap" title="Hidden until tournament locks">
+                                    <i class="fas fa-lock"></i><span>Hidden</span>
+                                </span>
+                                {% elif row.bonus_team %}
+                                <span class="text-xs md:text-sm {% if row.bonus_team_eliminated %}line-through opacity-60 text-error{% else %}font-semibold{% endif %}">
+                                    {% if row.bonus_team_seed %}#{{ row.bonus_team_seed }} {% endif %}{{ row.bonus_team.name }}
+                                </span>
+                                {% if row.entry.bonus_team_points %}
+                                <span class="badge badge-accent badge-xs font-semibold ml-1">+{{ row.entry.bonus_team_points }}</span>
+                                {% endif %}
+                                {% else %}
+                                <span class="opacity-40">—</span>
+                                {% endif %}
+                            </td>
                             {% endif %}
                             {% for rpts in row.round_points %}
-                            <td class="text-right hidden md:table-cell text-sm">{{ rpts }}</td>
+                            <td class="text-right hidden md:table-cell text-sm whitespace-nowrap">{{ rpts }}</td>
                             {% endfor %}
-                            <td>
+                            <td class="whitespace-nowrap">
                                 {% if not is_locked %}
-                                <span class="badge badge-ghost badge-xs gap-1 opacity-70" title="Hidden until tournament locks">
-                                    <i class="fas fa-lock"></i>Hidden
+                                <span class="badge badge-ghost badge-xs gap-1 opacity-70 whitespace-nowrap" title="Hidden until tournament locks">
+                                    <i class="fas fa-lock"></i><span>Hidden</span>
                                 </span>
                                 {% elif row.champion_pick %}
                                 <span class="{% if row.champion_eliminated %}line-through opacity-60 text-error{% else %}font-semibold{% endif %}">
@@ -136,7 +161,7 @@
                                 {% endif %}
                             </td>
                             {% if rules.tiebreaker_enabled %}
-                            <td class="text-right text-sm">
+                            <td class="text-right text-sm whitespace-nowrap">
                                 {% if row.show_tiebreaker and row.entry.championship_total_points_guess != None %}
                                     {{ row.entry.championship_total_points_guess }}
                                     {% if row.entry.tiebreak_diff != None %}
@@ -149,14 +174,14 @@
                                 {% endif %}
                             </td>
                             {% endif %}
-                            <td class="text-right">
+                            <td class="text-right whitespace-nowrap">
                                 {% if is_locked %}
-                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="btn btn-outline btn-primary btn-xs whitespace-nowrap">
-                                    <i class="fas fa-eye mr-1"></i>View
+                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="btn btn-outline btn-primary btn-xs inline-flex flex-nowrap items-center justify-center whitespace-nowrap gap-1">
+                                    <i class="fas fa-eye"></i><span>View</span>
                                 </a>
                                 {% elif row.is_own %}
-                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="btn btn-primary btn-xs whitespace-nowrap">
-                                    <i class="fas fa-edit mr-1"></i>Edit
+                                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ row.entry.id }}" class="btn btn-primary btn-xs inline-flex flex-nowrap items-center justify-center whitespace-nowrap gap-1">
+                                    <i class="fas fa-edit"></i><span>Edit</span>
                                 </a>
                                 {% else %}
                                 <span class="badge badge-ghost badge-xs opacity-60" title="Available once tournament locks"><i class="fas fa-lock"></i></span>
@@ -165,7 +190,7 @@
                         </tr>
                         {% empty %}
                         <tr>
-                            <td colspan="14" class="text-center py-8 text-base-content/60">
+                            <td colspan="15" class="text-center py-8 text-base-content/60">
                                 No brackets submitted yet.
                             </td>
                         </tr>

@@ -21,29 +21,35 @@
             </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-            {% if user_leagues.count > 1 %}
-            <select class="select select-bordered select-primary select-sm" data-league-selector>
-                {% for lg in user_leagues %}
-                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
-                {% endfor %}
-            </select>
+        <div class="w-full md:w-auto flex flex-col sm:flex-row sm:items-center md:justify-end gap-2">
+            {% if user_leagues.count > 1 or league_pools|length > 1 %}
+            <div class="grid {% if user_leagues.count > 1 and league_pools|length > 1 %}grid-cols-2{% else %}grid-cols-1{% endif %} md:flex gap-2 w-full md:w-auto">
+                {% if user_leagues.count > 1 %}
+                <select class="select select-bordered select-primary select-sm w-full md:w-auto min-w-0" data-league-selector>
+                    {% for lg in user_leagues %}
+                    <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                {% if league_pools|length > 1 %}
+                <select class="select select-bordered select-secondary select-sm w-full md:w-auto min-w-0" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                    {% for p in league_pools %}
+                    <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
             {% endif %}
-            {% if league_pools|length > 1 %}
-            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
-                {% for p in league_pools %}
-                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
-                {% endfor %}
-            </select>
-            {% endif %}
-            <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm">
-                <i class="fas fa-trophy mr-1"></i>Standings
-            </a>
-            {% if can_manage_this_league %}
-            <a href="/settings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-ghost btn-sm">
-                <i class="fas fa-cog mr-1"></i>Rules
-            </a>
-            {% endif %}
+            <div class="flex items-center gap-2 w-full sm:w-auto">
+                <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm flex-1 sm:flex-none flex-nowrap whitespace-nowrap gap-1">
+                    <i class="fas fa-trophy"></i><span>Standings</span>
+                </a>
+                {% if can_manage_this_league %}
+                <a href="/settings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-ghost btn-sm flex-1 sm:flex-none flex-nowrap whitespace-nowrap gap-1">
+                    <i class="fas fa-cog"></i><span>Rules</span>
+                </a>
+                {% endif %}
+            </div>
         </div>
     </div>
 
@@ -59,7 +65,7 @@
     <div class="card bg-base-100 shadow-xl mb-6">
         <div class="card-body p-4 md:p-5">
             <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div class="flex flex-wrap items-center gap-3">
+                <div class="flex flex-wrap items-center gap-2.5">
                     {% if user_entries|length > 1 %}
                     <select class="select select-bordered select-sm" onchange="window.location.href='/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id=' + this.value">
                         {% for e in user_entries %}
@@ -80,14 +86,15 @@
 
                     <span class="badge badge-outline">Strikes: {{ active_entry.strikes }} / {{ rules.strikes_allowed }}</span>
                     <span class="badge badge-outline">Days Survived: {{ active_entry.days_survived }}</span>
+                    <span class="badge {% if rules.tiebreaker_seed_total %}badge-primary badge-outline{% else %}badge-ghost{% endif %}">Seed Total: {{ active_entry.seed_total }}</span>
                     <span class="badge badge-ghost">Teams Used: {{ all_entry_picks|length }}</span>
                 </div>
 
                 {% if can_add_entry %}
                 <form method="post" action="{% url 'survivor_entry_create' current_pool.id %}">
                     {% csrf_token %}
-                    <button type="submit" class="btn btn-outline btn-sm">
-                        <i class="fas fa-plus mr-1"></i>New Entry ({{ user_entries|length }}/{{ rules.max_entries_per_user }})
+                    <button type="submit" class="btn btn-outline btn-sm flex-nowrap whitespace-nowrap gap-1">
+                        <i class="fas fa-plus"></i><span>New Entry ({{ user_entries|length }}/{{ rules.max_entries_per_user }})</span>
                     </button>
                 </form>
                 {% endif %}
@@ -105,6 +112,77 @@
             {% endif %}
         </div>
     </div>
+
+    {% if rules.tiebreaker_championship_pick %}
+    <!-- National Championship Tiebreaker Card -->
+    <div class="card bg-base-100 shadow-lg border border-warning/30 mb-6">
+        <div class="card-body p-4 md:p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                    <h3 class="font-bold text-base flex items-center gap-2">
+                        <i class="fas fa-trophy text-warning"></i>
+                        <span>National Championship Tiebreaker</span>
+                    </h3>
+                    <p class="text-xs text-base-content/70 mt-0.5">
+                        Pick the National Championship winner to break ties on the standings. Doesn't count against team reuse, and all entries can submit before tipoff.
+                    </p>
+                </div>
+                {% if active_entry.championship_tiebreak_team %}
+                <span class="badge {% if active_entry.championship_tiebreak_correct == True %}badge-success{% elif active_entry.championship_tiebreak_correct == False %}badge-error{% else %}badge-warning{% endif %} gap-1 self-start sm:self-center whitespace-nowrap">
+                    <i class="fas fa-check"></i>
+                    Picked: {{ active_entry.championship_tiebreak_team.name }}
+                </span>
+                {% endif %}
+            </div>
+
+            {% if not championship_game %}
+            <div class="text-xs text-base-content/70 bg-base-200 rounded-lg px-3 py-2.5 mt-2 flex items-center gap-2">
+                <i class="fas fa-clock text-info"></i>
+                <span>Opens automatically once the National Championship matchup is set.</span>
+            </div>
+            {% else %}
+            <div class="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-base-200 rounded-lg p-3">
+                <div class="text-xs text-base-content/70">
+                    <span class="font-semibold text-base-content">Championship Matchup:</span>
+                    {% if championship_game.away_seed %}#{{ championship_game.away_seed }} {% endif %}{{ championship_game.away_team.name }}
+                    vs
+                    {% if championship_game.home_seed %}#{{ championship_game.home_seed }} {% endif %}{{ championship_game.home_team.name }}
+                    {% if championship_game.is_final %}
+                    · <span class="badge badge-ghost badge-xs">FINAL ({{ championship_game.away_score }} - {{ championship_game.home_score }})</span>
+                    {% elif championship_locked %}
+                    · <span class="badge badge-warning badge-xs"><i class="fas fa-lock mr-1"></i>Locked</span>
+                    {% else %}
+                    · Locks {{ championship_game.kickoff|date:"M j, g:i A T" }}
+                    {% endif %}
+                </div>
+
+                {% if not championship_locked %}
+                <div class="grid grid-cols-2 sm:flex gap-2">
+                    <form method="post" action="{% url 'survivor_natty_tiebreak' current_pool.id %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="entry_id" value="{{ active_entry.id }}">
+                        <input type="hidden" name="team_id" value="{{ championship_game.away_team_id }}">
+                        {% if selected_day %}<input type="hidden" name="day_id" value="{{ selected_day.id }}">{% endif %}
+                        <button type="submit" class="btn btn-sm w-full sm:w-auto {% if active_entry.championship_tiebreak_team_id == championship_game.away_team_id %}btn-warning{% else %}btn-outline btn-warning{% endif %} flex-nowrap whitespace-nowrap">
+                            {% if championship_game.away_seed %}#{{ championship_game.away_seed }} {% endif %}{{ championship_game.away_team.name }}
+                        </button>
+                    </form>
+                    <form method="post" action="{% url 'survivor_natty_tiebreak' current_pool.id %}">
+                        {% csrf_token %}
+                        <input type="hidden" name="entry_id" value="{{ active_entry.id }}">
+                        <input type="hidden" name="team_id" value="{{ championship_game.home_team_id }}">
+                        {% if selected_day %}<input type="hidden" name="day_id" value="{{ selected_day.id }}">{% endif %}
+                        <button type="submit" class="btn btn-sm w-full sm:w-auto {% if active_entry.championship_tiebreak_team_id == championship_game.home_team_id %}btn-warning{% else %}btn-outline btn-warning{% endif %} flex-nowrap whitespace-nowrap">
+                            {% if championship_game.home_seed %}#{{ championship_game.home_seed }} {% endif %}{{ championship_game.home_team.name }}
+                        </button>
+                    </form>
+                </div>
+                {% endif %}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
     {% endif %}
 
     {% if not day_tabs %}

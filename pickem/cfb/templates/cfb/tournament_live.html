@@ -17,25 +17,31 @@
             </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-            {% if user_leagues.count > 1 %}
-            <select class="select select-bordered select-primary select-sm" data-league-selector>
-                {% for lg in user_leagues %}
-                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
-                {% endfor %}
-            </select>
+        <div class="w-full md:w-auto flex flex-col sm:flex-row sm:items-center md:justify-end gap-2">
+            {% if user_leagues.count > 1 or league_pools|length > 1 %}
+            <div class="grid {% if user_leagues.count > 1 and league_pools|length > 1 %}grid-cols-2{% else %}grid-cols-1{% endif %} md:flex gap-2 w-full md:w-auto">
+                {% if user_leagues.count > 1 %}
+                <select class="select select-bordered select-primary select-sm w-full md:w-auto min-w-0" data-league-selector>
+                    {% for lg in user_leagues %}
+                    <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                {% if league_pools|length > 1 %}
+                <select class="select select-bordered select-secondary select-sm w-full md:w-auto min-w-0" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                    {% for p in league_pools %}
+                    <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
             {% endif %}
-            {% if league_pools|length > 1 %}
-            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
-                {% for p in league_pools %}
-                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
-                {% endfor %}
-            </select>
-            {% endif %}
-            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary btn-sm">
-                {% if current_pool.pool_type == 'bracket' %}Bracket{% else %}Survivor{% endif %}
-            </a>
-            <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm">Standings</a>
+            <div class="flex items-center gap-2 w-full sm:w-auto">
+                <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-primary btn-sm flex-1 sm:flex-none flex-nowrap whitespace-nowrap">
+                    {% if current_pool.pool_type == 'bracket' %}Bracket{% else %}Survivor{% endif %}
+                </a>
+                <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm flex-1 sm:flex-none flex-nowrap whitespace-nowrap">Standings</a>
+            </div>
         </div>
     </div>
 

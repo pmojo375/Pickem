@@ -522,12 +522,34 @@ def _seed_map_from_slots(slots: List[BracketSlot]) -> Dict[int, int]:
     return seeds
 
 
+def get_tournament_field_teams(season: Season) -> List[Dict[str, Any]]:
+    """Return sorted list of tournament teams from Round of 64 slots for Bonus Team selection."""
+    r64_slots = (
+        BracketSlot.objects.filter(season=season, round_number=1)
+        .select_related("top_team", "bottom_team")
+        .order_by("region", "slot_order")
+    )
+    seen: Dict[int, Dict[str, Any]] = {}
+    for slot in r64_slots:
+        for team, seed in ((slot.top_team, slot.top_seed), (slot.bottom_team, slot.bottom_seed)):
+            if team and team.pk not in seen:
+                seen[team.pk] = {
+                    "id": team.pk,
+                    "name": team.name,
+                    "seed": seed or 0,
+                    "region": slot.region,
+                }
+    return sorted(seen.values(), key=lambda t: (t["seed"] or 99, t["name"]))
+
+
 @transaction.atomic
 def save_bracket_picks(
     entry: BracketEntry,
     picks_by_slot_code: Dict[str, int],
     *,
     championship_total_points_guess: Optional[int] = None,
+    bonus_team_id: Optional[int] = None,
+    update_bonus_team: bool = False,
     name: Optional[str] = None,
     submit: bool = True,
     now=None,
@@ -624,6 +646,17 @@ def save_bracket_picks(
     if championship_total_points_guess is not None:
         entry.championship_total_points_guess = championship_total_points_guess
         update_fields.append("championship_total_points_guess")
+    if update_bonus_team or bonus_team_id is not None:
+        if bonus_team_id:
+            if seed_map and int(bonus_team_id) not in seed_map:
+                if not Team.objects.filter(pk=int(bonus_team_id), season=entry.season).exists():
+                    raise BracketValidationError("Selected Bonus Team is not in this tournament.")
+            entry.bonus_team_id = int(bonus_team_id)
+            entry.bonus_team_seed = seed_map.get(int(bonus_team_id))
+        else:
+            entry.bonus_team = None
+            entry.bonus_team_seed = None
+        update_fields.extend(["bonus_team", "bonus_team_seed"])
     if submit:
         entry.is_submitted = True
         if entry.submitted_at is None:
@@ -666,6 +699,16 @@ def grade_and_rank_bracket_pool(pool: Pool, season: Season) -> int:
     )
     slots_by_id = {s.pk: s for s in slots}
     eliminated_teams = _compute_eliminated_team_ids(slots)
+    seed_map = _seed_map_from_slots(slots)
+
+    # Track real tournament straight-up wins per team for Bonus Team scoring
+    team_wins: Dict[int, int] = {}
+    team_max_win_round: Dict[int, int] = {}
+    for slot in slots:
+        if slot.winner_id:
+            team_wins[slot.winner_id] = team_wins.get(slot.winner_id, 0) + 1
+            if slot.round_number > team_max_win_round.get(slot.winner_id, 0):
+                team_max_win_round[slot.winner_id] = slot.round_number
 
     champ_slot = next((s for s in slots if s.slot_code == "CHAMP"), None)
     champ_actual_total: Optional[int] = None
@@ -715,7 +758,7 @@ def grade_and_rank_bracket_pool(pool: Pool, season: Season) -> int:
 
     entries = list(
         BracketEntry.objects.filter(pool=pool, season=season)
-        .select_related("user")
+        .select_related("user", "bonus_team")
         .prefetch_related("picks")
     )
     if not entries:
@@ -791,6 +834,19 @@ def grade_and_rank_bracket_pool(pool: Pool, season: Season) -> int:
                 ],
             )
 
+        # Bonus Team scoring: earn bonus_team_seed points for each tournament win
+        bonus_team_pts = 0
+        if rules.bonus_team_enabled and entry.bonus_team_id:
+            b_seed = int(entry.bonus_team_seed or seed_map.get(entry.bonus_team_id) or 0)
+            if b_seed and entry.bonus_team_seed != b_seed:
+                entry.bonus_team_seed = b_seed
+            b_wins = team_wins.get(entry.bonus_team_id, 0)
+            bonus_team_pts = b_seed * b_wins
+            max_possible += bonus_team_pts
+            if entry.bonus_team_id not in eliminated_teams:
+                remaining_wins = max(0, 6 - team_max_win_round.get(entry.bonus_team_id, 0))
+                max_possible += remaining_wins * b_seed
+
         tiebreak_diff = None
         if (
             rules.tiebreaker_enabled
@@ -801,7 +857,8 @@ def grade_and_rank_bracket_pool(pool: Pool, season: Season) -> int:
 
         entry.base_points = total_base
         entry.upset_bonus_points = total_upset
-        entry.points = total_base + total_upset
+        entry.bonus_team_points = bonus_team_pts
+        entry.points = total_base + total_upset + bonus_team_pts
         entry.max_possible_points = max_possible
         entry.correct_picks = correct
         entry.incorrect_picks = incorrect
@@ -837,6 +894,8 @@ def grade_and_rank_bracket_pool(pool: Pool, season: Season) -> int:
         [
             "base_points",
             "upset_bonus_points",
+            "bonus_team_seed",
+            "bonus_team_points",
             "points",
             "max_possible_points",
             "correct_picks",

@@ -206,7 +206,7 @@
     </script>
     {% endif %}
 </head>
-<body class="bg-base-300">
+<body class="bg-base-300" data-authenticated="{% if request.user.is_authenticated %}true{% else %}false{% endif %}" data-resolved-league-id="{% if current_league %}{{ current_league.id }}{% endif %}" data-resolved-pool-id="{% if current_pool %}{{ current_pool.id }}{% endif %}">
     <!-- Desktop Navigation -->
     <div class="navbar bg-base-100 shadow-lg sticky top-0 z-50 hidden md:flex">
         <div class="navbar-start">
@@ -536,34 +536,78 @@
             const currentLeagueId = urlParams.get('league_id');
             const currentPoolId = urlParams.get('pool_id');
             const savedLeagueId = getSavedLeagueSelection();
+            const isAuthenticated = document.body.dataset.authenticated === 'true';
+            const resolvedLeagueId = (document.body.dataset.resolvedLeagueId || '').trim() || null;
+            const resolvedPoolId = (document.body.dataset.resolvedPoolId || '').trim() || null;
             
             const path = window.location.pathname;
+            const leagueAwarePaths = ['/', '/picks/', '/live/', '/standings/', '/roster/', '/settings/'];
+            const isLeagueAwarePage = leagueAwarePaths.includes(path);
             const shouldUseLeagueSelection = !path.includes('/leagues/') && 
                                             !path.includes('/league/') &&
                                             !path.startsWith('/accounts/') &&
                                             !path.startsWith('/invite/') &&
                                             path !== '/login/' &&
                                             path !== '/logout/';
-            
-            if (shouldUseLeagueSelection && savedLeagueId && !currentLeagueId) {
-                const url = new URL(window.location);
-                url.searchParams.set('league_id', savedLeagueId);
-                const savedPool = getSavedPoolSelection(savedLeagueId);
-                if (savedPool && !currentPoolId && path !== '/roster/') {
-                    url.searchParams.set('pool_id', savedPool);
+
+            if (isLeagueAwarePage && isAuthenticated) {
+                // If the server fell back to another active league (e.g. a deleted test league was in URL/localStorage),
+                // update localStorage and clean the URL immediately.
+                if (resolvedLeagueId && currentLeagueId && resolvedLeagueId !== currentLeagueId) {
+                    saveLeagueSelection(resolvedLeagueId);
+                    if (resolvedPoolId) {
+                        savePoolSelection(resolvedLeagueId, resolvedPoolId);
+                    }
+                    const cleanedUrl = new URL(window.location);
+                    cleanedUrl.searchParams.set('league_id', resolvedLeagueId);
+                    if (resolvedPoolId && path !== '/roster/') {
+                        cleanedUrl.searchParams.set('pool_id', resolvedPoolId);
+                    } else {
+                        cleanedUrl.searchParams.delete('pool_id');
+                    }
+                    window.history.replaceState({}, '', cleanedUrl.pathname + cleanedUrl.search + cleanedUrl.hash);
+                    updateNavigationLinks(resolvedLeagueId, resolvedPoolId);
+                    return;
                 }
-                window.location.href = url.toString();
-                return;
+
+                // If the user has no active leagues at all, clear stale saved league so we don't loop/break.
+                if (!resolvedLeagueId) {
+                    if (savedLeagueId) {
+                        localStorage.removeItem(LEAGUE_STORAGE_KEY);
+                    }
+                    if (currentLeagueId || currentPoolId) {
+                        const cleanedUrl = new URL(window.location);
+                        cleanedUrl.searchParams.delete('league_id');
+                        cleanedUrl.searchParams.delete('pool_id');
+                        window.history.replaceState({}, '', cleanedUrl.pathname + cleanedUrl.search + cleanedUrl.hash);
+                    }
+                    return;
+                }
+            }
+
+            if (shouldUseLeagueSelection && savedLeagueId && !currentLeagueId) {
+                const savedPool = getSavedPoolSelection(savedLeagueId);
+                const needsLeagueSwitch = !isLeagueAwarePage || !resolvedLeagueId || savedLeagueId !== resolvedLeagueId;
+                const needsPoolSwitch = !!(savedPool && !currentPoolId && path !== '/roster/' && (!resolvedPoolId || savedPool !== resolvedPoolId));
+                if (needsLeagueSwitch || needsPoolSwitch) {
+                    const url = new URL(window.location);
+                    url.searchParams.set('league_id', savedLeagueId);
+                    if (savedPool && !currentPoolId && path !== '/roster/') {
+                        url.searchParams.set('pool_id', savedPool);
+                    }
+                    window.location.href = url.toString();
+                    return;
+                }
             }
             
-            const activeLeagueId = currentLeagueId || savedLeagueId;
-            if (currentLeagueId) {
-                saveLeagueSelection(currentLeagueId);
+            const activeLeagueId = resolvedLeagueId || currentLeagueId || savedLeagueId;
+            if (activeLeagueId) {
+                saveLeagueSelection(activeLeagueId);
             }
-            if (activeLeagueId && currentPoolId) {
-                savePoolSelection(activeLeagueId, currentPoolId);
+            const activePoolId = resolvedPoolId || currentPoolId || getSavedPoolSelection(activeLeagueId);
+            if (activeLeagueId && activePoolId) {
+                savePoolSelection(activeLeagueId, activePoolId);
             }
-            const activePoolId = currentPoolId || getSavedPoolSelection(activeLeagueId);
             
             if (activeLeagueId) {
                 updateNavigationLinks(activeLeagueId, activePoolId);

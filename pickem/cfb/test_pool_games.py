@@ -42,6 +42,7 @@ from cfb.services.pools.survivor import (
     grade_and_rank_survivor_pool,
     is_day_covered_by_elite_8_combo,
     remove_survivor_pick,
+    submit_survivor_championship_tiebreak,
     submit_survivor_pick,
 )
 
@@ -1079,5 +1080,410 @@ class MultiSportSurvivorModesTests(TestCase):
         self.assertEqual(get_current_survivor_day(cbb_slates, now=datetime(2026, 11, 5, 18, 0, tzinfo=ET)), cbb_slates[0])
         # Nov 8 (gap between Nov 4-6 and Nov 10-12) -> falls back to upcoming Nov 10-12 slate
         self.assertEqual(get_current_survivor_day(cbb_slates, now=datetime(2026, 11, 8, 12, 0, tzinfo=ET)), cbb_slates[1])
+
+
+class MarchMadnessRulesAndUXTests(TestCase):
+    """Tests for Elite 8 combined-period ties, Survivor tiebreakers, auto-advance, Bonus Team, and stale league fallback."""
+
+    def setUp(self):
+        self.enterContext(patch("cfb.tasks.queue_team_records_update"))
+        self.cfb = Sport.objects.get(slug="cfb")
+        self.cbb = Sport.objects.get(slug="cbb")
+        self.cfb_season = Season.objects.create(sport=self.cfb, year=2026, is_active=True)
+        self.cbb_season = Season.objects.create(sport=self.cbb, year=2026, is_active=True)
+
+        self.owner = User.objects.create_user("mm_owner", "mmo@example.com", "pass12345")
+        self.u2 = User.objects.create_user("mm_u2", "mmu2@example.com", "pass12345")
+        self.u3 = User.objects.create_user("mm_u3", "mmu3@example.com", "pass12345")
+        self.u4 = User.objects.create_user("mm_u4", "mmu4@example.com", "pass12345")
+
+        self.league = League.objects.create(name="March Madness League", created_by=self.owner)
+        for u, role in [(self.owner, "owner"), (self.u2, "member"), (self.u3, "member"), (self.u4, "member")]:
+            LeagueMembership.objects.create(league=self.league, user=u, role=role)
+
+        self.surv_pool = Pool.objects.create(
+            league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_SURVIVOR, name="MM Survivor"
+        )
+        self.bracket_pool = Pool.objects.create(
+            league=self.league, sport=self.cbb, pool_type=Pool.POOL_TYPE_BRACKET, name="MM Bracket"
+        )
+
+        self.t1 = Team.objects.create(season=self.cbb_season, name="Duke", abbreviation="DUKE")
+        self.t2 = Team.objects.create(season=self.cbb_season, name="Houston", abbreviation="HOU")
+        self.t3 = Team.objects.create(season=self.cbb_season, name="Auburn", abbreviation="AUB")
+        self.t4 = Team.objects.create(season=self.cbb_season, name="Florida", abbreviation="FLA")
+        self.t5 = Team.objects.create(season=self.cbb_season, name="VCU", abbreviation="VCU")
+        self.t6 = Team.objects.create(season=self.cbb_season, name="Drake", abbreviation="DRKE")
+        self.t7 = Team.objects.create(season=self.cbb_season, name="Gonzaga", abbreviation="GONZ")
+        self.t8 = Team.objects.create(season=self.cbb_season, name="Purdue", abbreviation="PUR")
+
+    def test_elite_8_combined_period_ties_saturday_and_sunday_losses(self):
+        """When Elite 8 same-day combo is enabled, Saturday loss and Sunday loss tie on days_survived & rank."""
+        sat = timezone.localtime(timezone.now() + timedelta(days=2), ET).replace(hour=18, minute=0, second=0, microsecond=0)
+        sun = sat + timedelta(days=1)
+
+        g_sat1 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Elite 8",
+            home_team=self.t1, away_team=self.t2, home_seed=1, away_seed=2, kickoff=sat,
+        )
+        g_sat2 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Elite 8",
+            home_team=self.t3, away_team=self.t4, home_seed=1, away_seed=2, kickoff=sat + timedelta(hours=2),
+        )
+        g_sun1 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Elite 8",
+            home_team=self.t5, away_team=self.t6, home_seed=11, away_seed=12, kickoff=sun,
+        )
+
+        rules = SurvivorRules.objects.create(
+            pool=self.surv_pool,
+            league=self.league,
+            season=self.cbb_season,
+            allow_elite_8_same_day_combo=True,
+            tiebreaker_seed_total=False,
+            tiebreaker_championship_pick=False,
+        )
+        build_or_sync_survivor_days(self.cbb_season)
+        d1 = SurvivorDay.objects.get(season=self.cbb_season, is_elite_8_day_1=True)
+        d2 = SurvivorDay.objects.get(season=self.cbb_season, is_elite_8_day_2=True)
+
+        e_sat_lose = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.owner, name="Sat Lose")
+        e_sun_lose = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.u2, name="Sun Lose")
+        e_combo_lose = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.u3, name="Combo Lose")
+        e_survive = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.u4, name="Survive Both")
+
+        # e_sat_lose picks t2 (loses Sat)
+        submit_survivor_pick(e_sat_lose, d1, g_sat1, self.t2)
+        # e_sun_lose picks t1 (wins Sat) and t6 (loses Sun)
+        submit_survivor_pick(e_sun_lose, d1, g_sat1, self.t1)
+        submit_survivor_pick(e_sun_lose, d2, g_sun1, self.t6)
+        # e_combo_lose picks t1 (wins Sat) + t4 (loses Sat combo)
+        submit_survivor_pick(e_combo_lose, d1, g_sat1, self.t1)
+        submit_survivor_pick(e_combo_lose, d1, g_sat2, self.t4, covers_next_day=True)
+        # e_survive picks t1 (wins Sat) and t5 (wins Sun)
+        submit_survivor_pick(e_survive, d1, g_sat1, self.t1)
+        submit_survivor_pick(e_survive, d2, g_sun1, self.t5)
+
+        # Finalize all 3 Elite 8 games: t1, t3, t5 win
+        for g in (g_sat1, g_sat2, g_sun1):
+            g.home_score, g.away_score, g.is_final = 80, 70, True
+            g.save()
+
+        after_e8 = sun + timedelta(hours=5)
+        grade_and_rank_survivor_pool(self.surv_pool, self.cbb_season, now=after_e8)
+
+        for e in (e_sat_lose, e_sun_lose, e_combo_lose, e_survive):
+            e.refresh_from_db()
+
+        self.assertTrue(e_survive.is_alive)
+        self.assertEqual(e_survive.days_survived, 2)
+        self.assertEqual(e_survive.rank, 1)
+
+        # Sat loss, Sun loss, and Sat 2-team combo loss MUST all tie identically!
+        for loser in (e_sat_lose, e_sun_lose, e_combo_lose):
+            self.assertFalse(loser.is_alive)
+            self.assertEqual(loser.days_survived, 0)
+            self.assertEqual(loser.strikes, 1)
+            self.assertEqual(loser.rank, 2)
+
+        # When combo is disabled, separate days give Sun loss 1 day survived ahead of Sat loss (0)
+        rules.allow_elite_8_same_day_combo = False
+        rules.save(update_fields=["allow_elite_8_same_day_combo"])
+        grade_and_rank_survivor_pool(self.surv_pool, self.cbb_season, now=after_e8)
+        e_sat_lose.refresh_from_db()
+        e_sun_lose.refresh_from_db()
+        self.assertEqual(e_sun_lose.days_survived, 1)
+        self.assertEqual(e_sat_lose.days_survived, 0)
+        self.assertLess(e_sun_lose.rank, e_sat_lose.rank)
+
+    def test_survivor_seed_total_and_championship_tiebreakers_and_order(self):
+        """Seed total sums winning pick seeds; Seed Total & Natty Pick break ties in configured order and stay hidden until lock."""
+        now = timezone.now()
+        d1_time = timezone.localtime(now + timedelta(days=2), ET).replace(hour=13, minute=0, second=0, microsecond=0)
+        g_r64_1 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Round of 64",
+            home_team=self.t1, away_team=self.t5, home_seed=1, away_seed=11, kickoff=d1_time,
+        )
+        g_r64_2 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Round of 64",
+            home_team=self.t2, away_team=self.t6, home_seed=2, away_seed=12, kickoff=d1_time + timedelta(hours=1),
+        )
+        rules = SurvivorRules.objects.create(
+            pool=self.surv_pool,
+            league=self.league,
+            season=self.cbb_season,
+            tiebreaker_seed_total=True,
+            tiebreaker_championship_pick=True,
+            tiebreaker_order=SurvivorRules.TB_ORDER_NATTY_THEN_SEED,
+        )
+        build_or_sync_survivor_days(self.cbb_season)
+        day1 = SurvivorDay.objects.get(season=self.cbb_season)
+
+        e_high_seed = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.owner, name="High Seed")
+        e_low_seed = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.u2, name="Low Seed")
+        e_eliminated = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.u3, name="Eliminated")
+
+        # High Seed picks #11 VCU (wins), Low Seed picks #2 Houston (wins), Eliminated picks #1 Duke (loses)
+        submit_survivor_pick(e_high_seed, day1, g_r64_1, self.t5)
+        submit_survivor_pick(e_low_seed, day1, g_r64_2, self.t2)
+        submit_survivor_pick(e_eliminated, day1, g_r64_1, self.t1)
+
+        # Before Championship game exists, championship tiebreak submit is rejected
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_championship_tiebreak(e_high_seed, self.t1)
+
+        # Finalize Day 1: #11 VCU beats #1 Duke, #2 Houston beats #12 Drake
+        g_r64_1.home_score, g_r64_1.away_score, g_r64_1.is_final = 65, 72, True
+        g_r64_1.save()
+        g_r64_2.home_score, g_r64_2.away_score, g_r64_2.is_final = 78, 60, True
+        g_r64_2.save()
+        grade_and_rank_survivor_pool(self.surv_pool, self.cbb_season)
+
+        for e in (e_high_seed, e_low_seed, e_eliminated):
+            e.refresh_from_db()
+
+        self.assertEqual(e_high_seed.seed_total, 11)
+        self.assertEqual(e_low_seed.seed_total, 2)
+        self.assertEqual(e_eliminated.seed_total, 0)  # Losing pick doesn't count
+        self.assertEqual(e_high_seed.rank, 1)
+        self.assertEqual(e_low_seed.rank, 2)
+        self.assertEqual(e_eliminated.rank, 3)
+
+        # Now Championship matchup is set (future tipoff): t3 vs t4
+        champ_tip = now + timedelta(days=5)
+        g_champ = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Championship",
+            home_team=self.t3, away_team=self.t4, home_seed=1, away_seed=2, kickoff=champ_tip,
+        )
+
+        # Non-finalist rejected
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_championship_tiebreak(e_low_seed, self.t1)
+
+        # Valid picks allowed even for eliminated entries & regardless of team reuse
+        submit_survivor_championship_tiebreak(e_high_seed, self.t4)  # wrong later
+        submit_survivor_championship_tiebreak(e_low_seed, self.t3)   # right later
+        submit_survivor_championship_tiebreak(e_eliminated, self.t3)
+
+        # Standings hides Natty TB pick before Championship tipoff
+        self.client.force_login(self.owner)
+        resp_before = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": self.surv_pool.id})
+        self.assertEqual(resp_before.status_code, 200)
+        rows_before = {r["entry"].id: r for r in resp_before.context["standings_rows"]}
+        self.assertIsNone(rows_before[e_low_seed.id]["natty_team"])
+        self.assertTrue(rows_before[e_low_seed.id]["has_natty_pick"])
+        self.assertContains(resp_before, "Seed Total")
+
+        # After Championship locks (in real chronological order after Day 1), submissions are rejected and standings reveals picks
+        d1_past = d1_time - timedelta(days=5)
+        g_r64_1.kickoff = d1_past
+        g_r64_1.save(update_fields=["kickoff"])
+        g_r64_2.kickoff = d1_past + timedelta(hours=1)
+        g_r64_2.save(update_fields=["kickoff"])
+        day1.play_date = timezone.localtime(d1_past, ET).date()
+        day1.first_tipoff = d1_past
+        day1.save(update_fields=["play_date", "first_tipoff"])
+
+        g_champ.kickoff = now - timedelta(hours=1)
+        g_champ.save(update_fields=["kickoff"])
+        with self.assertRaises(SurvivorValidationError):
+            submit_survivor_championship_tiebreak(e_high_seed, self.t3)
+
+        resp_locked = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": self.surv_pool.id})
+        rows_locked = {r["entry"].id: r for r in resp_locked.context["standings_rows"]}
+        self.assertEqual(rows_locked[e_low_seed.id]["natty_team"], self.t3)
+
+        # Championship finishes: t3 wins -> with natty_then_seed, e_low_seed (correct natty) overtakes e_high_seed!
+        g_champ.home_score, g_champ.away_score, g_champ.is_final = 75, 68, True
+        g_champ.save()
+        grade_and_rank_survivor_pool(self.surv_pool, self.cbb_season)
+        e_high_seed.refresh_from_db()
+        e_low_seed.refresh_from_db()
+        self.assertFalse(e_high_seed.championship_tiebreak_correct)
+        self.assertTrue(e_low_seed.championship_tiebreak_correct)
+        self.assertEqual(e_low_seed.rank, 1)
+        self.assertEqual(e_high_seed.rank, 2)
+
+        # Flip order to seed_then_natty -> e_high_seed (seed_total=11) jumps back to #1!
+        rules.tiebreaker_order = SurvivorRules.TB_ORDER_SEED_THEN_NATTY
+        rules.save(update_fields=["tiebreaker_order"])
+        grade_and_rank_survivor_pool(self.surv_pool, self.cbb_season)
+        e_high_seed.refresh_from_db()
+        e_low_seed.refresh_from_db()
+        self.assertEqual(e_high_seed.rank, 1)
+        self.assertEqual(e_low_seed.rank, 2)
+
+        # Settings POST updates tiebreaker config cleanly
+        resp_save = self.client.post(
+            reverse("survivor_save_rules", args=[self.surv_pool.id]),
+            {
+                "slate_mode": SurvivorRules.SLATE_MODE_TOURNAMENT_DAILY,
+                "picks_per_day": "1",
+                "strikes_allowed": "1",
+                "max_entries_per_user": "1",
+                "prevent_team_reuse": "on",
+                "allow_elite_8_same_day_combo": "on",
+                "auto_eliminate_missed_day": "on",
+                "tiebreaker_seed_total": "on",
+                "tiebreaker_championship_pick": "on",
+                "tiebreaker_order": SurvivorRules.TB_ORDER_NATTY_THEN_SEED,
+                "entry_fee": "0",
+            },
+        )
+        self.assertEqual(resp_save.status_code, 302)
+        rules.refresh_from_db()
+        self.assertTrue(rules.tiebreaker_seed_total)
+        self.assertTrue(rules.tiebreaker_championship_pick)
+        self.assertEqual(rules.tiebreaker_order, SurvivorRules.TB_ORDER_NATTY_THEN_SEED)
+
+    def test_survivor_auto_advance_only_on_first_time_day_completion(self):
+        """Survivor pick submit auto-advances to the next open unpicked day only on first-time completion, not edits or E8 Day 1."""
+        base = timezone.localtime(timezone.now() + timedelta(days=2), ET).replace(hour=14, minute=0, second=0, microsecond=0)
+        g1 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Round of 64",
+            home_team=self.t1, away_team=self.t2, home_seed=1, away_seed=16, kickoff=base,
+        )
+        g2 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Round of 64",
+            home_team=self.t3, away_team=self.t4, home_seed=1, away_seed=16, kickoff=base + timedelta(days=1),
+        )
+        g_e8_1 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Elite 8",
+            home_team=self.t5, away_team=self.t6, home_seed=3, away_seed=4, kickoff=base + timedelta(days=5),
+        )
+        Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Elite 8",
+            home_team=self.t7, away_team=self.t8, home_seed=2, away_seed=5, kickoff=base + timedelta(days=6),
+        )
+
+        SurvivorRules.objects.create(
+            pool=self.surv_pool, league=self.league, season=self.cbb_season, allow_elite_8_same_day_combo=True
+        )
+        build_or_sync_survivor_days(self.cbb_season)
+        days = list(SurvivorDay.objects.filter(season=self.cbb_season).order_by("play_date"))
+        d1, d2, d_e8_1, _d_e8_2 = days
+
+        entry = SurvivorEntry.objects.create(pool=self.surv_pool, league=self.league, season=self.cbb_season, user=self.owner)
+        self.client.force_login(self.owner)
+
+        # 1. First-time pick on Day 1 -> auto-advances to Day 2
+        resp1 = self.client.post(
+            reverse("survivor_pick_submit", args=[self.surv_pool.id]),
+            {"entry_id": entry.id, "day_id": d1.id, "game_id": g1.id, "team_id": self.t1.id},
+        )
+        self.assertEqual(resp1.status_code, 302)
+        self.assertIn(f"day_id={d2.id}", resp1["Location"])
+
+        # 2. Editing Day 1's already-made pick -> stays on Day 1
+        resp2 = self.client.post(
+            reverse("survivor_pick_submit", args=[self.surv_pool.id]),
+            {"entry_id": entry.id, "day_id": d1.id, "game_id": g1.id, "team_id": self.t2.id},
+        )
+        self.assertEqual(resp2.status_code, 302)
+        self.assertIn(f"day_id={d1.id}", resp2["Location"])
+
+        # 3. First-time primary pick on Elite 8 Day 1 (combo enabled) -> stays on Elite 8 Day 1 for + Cover Day 2
+        resp3 = self.client.post(
+            reverse("survivor_pick_submit", args=[self.surv_pool.id]),
+            {"entry_id": entry.id, "day_id": d_e8_1.id, "game_id": g_e8_1.id, "team_id": self.t5.id},
+        )
+        self.assertEqual(resp3.status_code, 302)
+        self.assertIn(f"day_id={d_e8_1.id}", resp3["Location"])
+
+    def test_bracket_bonus_team_scoring_visibility_and_standings_button(self):
+        """Bonus Team awards seed value per tournament win, stays hidden until lock, and standings View button is non-wrapping."""
+        rules = BracketRules.objects.create(
+            pool=self.bracket_pool,
+            league=self.league,
+            season=self.cbb_season,
+            bonus_team_enabled=True,
+            points_round_64=1,
+            points_round_32=2,
+        )
+        future_tip = timezone.now() + timedelta(days=2)
+        g_r64 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Round of 64",
+            tournament_region="East", home_team=self.t1, away_team=self.t5,
+            home_seed=1, away_seed=11, bracket_slot="E-R64-1", kickoff=future_tip,
+        )
+        g_r32 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Round of 32",
+            tournament_region="East", home_team=self.t5, away_team=self.t2,
+            home_seed=11, away_seed=2, bracket_slot="E-R32-1", kickoff=future_tip + timedelta(days=2),
+        )
+        build_or_sync_bracket_for_season(self.cbb_season)
+
+        entry = BracketEntry.objects.create(
+            pool=self.bracket_pool, league=self.league, season=self.cbb_season, user=self.owner, name="Bonus Entry"
+        )
+        self.client.force_login(self.owner)
+
+        # Save Bonus Team (#11 VCU) via JSON bracket_save endpoint
+        save_resp = self.client.post(
+            reverse("bracket_save", args=[self.bracket_pool.id]),
+            data=json.dumps({
+                "entry_id": entry.id,
+                "picks": {"E-R64-1": self.t5.id},
+                "bonus_team_id": self.t5.id,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(save_resp.status_code, 200)
+        self.assertTrue(save_resp.json()["ok"])
+        entry.refresh_from_db()
+        self.assertEqual(entry.bonus_team_id, self.t5.id)
+        self.assertEqual(entry.bonus_team_seed, 11)
+
+        # Before lock: Bonus Team hidden on standings; Edit button has flex-nowrap whitespace-nowrap
+        resp_open = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": self.bracket_pool.id})
+        self.assertEqual(resp_open.status_code, 200)
+        row_open = resp_open.context["standings_rows"][0]
+        self.assertIsNone(row_open["bonus_team"])
+        self.assertContains(resp_open, "Bonus Team")
+        self.assertContains(resp_open, "flex-nowrap items-center justify-center whitespace-nowrap gap-1")
+
+        # Lock tournament and finalize R64 + R32 wins by #11 VCU -> 1 pt (R64 pick) + 22 bonus pts (11 * 2 wins) = 23 pts!
+        g_r64.kickoff = timezone.now() - timedelta(hours=3)
+        g_r64.home_score, g_r64.away_score, g_r64.is_final = 68, 74, True
+        g_r64.save()
+        g_r32.home_score, g_r32.away_score, g_r32.is_final = 81, 77, True
+        g_r32.save()
+        build_or_sync_bracket_for_season(self.cbb_season)
+        grade_and_rank_bracket_pool(self.bracket_pool, self.cbb_season)
+
+        entry.refresh_from_db()
+        self.assertEqual(entry.bonus_team_points, 22)
+        self.assertEqual(entry.points, 23)  # 1 (E-R64-1 pick) + 22 (bonus team)
+        # Remaining possible bonus wins: 4 (S16, E8, F4, Champ) * 11 = 44 added to max_possible_points
+        self.assertEqual(entry.max_possible_points, 23 + 44)
+
+        # After lock: Bonus Team visible on standings and View button is non-wrapping
+        resp_locked = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": self.bracket_pool.id})
+        row_locked = resp_locked.context["standings_rows"][0]
+        self.assertEqual(row_locked["bonus_team"], self.t5)
+        self.assertContains(resp_locked, "+22")
+        self.assertContains(resp_locked, "<span>View</span>")
+
+    def test_stale_deleted_league_id_falls_back_to_remaining_active_league_on_home(self):
+        """After deleting a test league, visiting / with its stale league_id falls back to the user's CFB league."""
+        cfb_league = League.objects.create(name="My CFB League", created_by=self.owner)
+        LeagueMembership.objects.create(league=cfb_league, user=self.owner, role="owner")
+        Pool.objects.create(league=cfb_league, sport=self.cfb, pool_type=Pool.POOL_TYPE_PICKEM, name="CFB Pickem")
+
+        deleted_league_id = self.league.id
+        deleted_pool_id = self.bracket_pool.id
+        self.league.delete()
+
+        self.client.force_login(self.owner)
+        resp = self.client.get(reverse("home"), {"league_id": deleted_league_id, "pool_id": deleted_pool_id})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["current_league"], cfb_league)
+        self.assertContains(resp, f'data-resolved-league-id="{cfb_league.id}"')
+        self.assertContains(resp, "My CFB League")
+
+        settings_resp = self.client.get(reverse("settings"), {"league_id": deleted_league_id})
+        self.assertEqual(settings_resp.status_code, 200)
+        self.assertEqual(settings_resp.context["current_league"], cfb_league)
+
 
 

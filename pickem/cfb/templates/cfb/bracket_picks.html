@@ -188,32 +188,39 @@
                 {{ current_league.name }}{% if active_season %} · {{ active_season.year }} NCAA Tournament{% endif %}
                 {% if rules and rules.against_the_spread_enabled %} · <span class="badge badge-info badge-sm">ATS Mode</span>{% endif %}
                 {% if rules and rules.upset_bonus_mode != 'none' %} · <span class="badge badge-warning badge-sm">Upset Bonus</span>{% endif %}
+                {% if rules and rules.bonus_team_enabled %} · <span class="badge badge-accent badge-sm">Bonus Team</span>{% endif %}
             </p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-            {% if user_leagues.count > 1 %}
-            <select class="select select-bordered select-primary select-sm" data-league-selector>
-                {% for lg in user_leagues %}
-                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
-                {% endfor %}
-            </select>
+        <div class="w-full md:w-auto flex flex-col sm:flex-row sm:items-center md:justify-end gap-2">
+            {% if user_leagues.count > 1 or league_pools|length > 1 %}
+            <div class="grid {% if user_leagues.count > 1 and league_pools|length > 1 %}grid-cols-2{% else %}grid-cols-1{% endif %} md:flex gap-2 w-full md:w-auto">
+                {% if user_leagues.count > 1 %}
+                <select class="select select-bordered select-primary select-sm w-full md:w-auto min-w-0" data-league-selector>
+                    {% for lg in user_leagues %}
+                    <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                {% if league_pools|length > 1 %}
+                <select class="select select-bordered select-secondary select-sm w-full md:w-auto min-w-0" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                    {% for p in league_pools %}
+                    <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
             {% endif %}
-            {% if league_pools|length > 1 %}
-            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
-                {% for p in league_pools %}
-                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
-                {% endfor %}
-            </select>
-            {% endif %}
-            <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm">
-                <i class="fas fa-trophy mr-1"></i>Standings
-            </a>
-            {% if can_manage_this_league %}
-            <a href="/settings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-ghost btn-sm">
-                <i class="fas fa-cog mr-1"></i>Rules
-            </a>
-            {% endif %}
+            <div class="flex items-center gap-2 w-full sm:w-auto">
+                <a href="/standings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm flex-1 sm:flex-none flex-nowrap whitespace-nowrap gap-1">
+                    <i class="fas fa-trophy"></i><span>Standings</span>
+                </a>
+                {% if can_manage_this_league %}
+                <a href="/settings/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-ghost btn-sm flex-1 sm:flex-none flex-nowrap whitespace-nowrap gap-1">
+                    <i class="fas fa-cog"></i><span>Rules</span>
+                </a>
+                {% endif %}
+            </div>
         </div>
     </div>
 
@@ -232,8 +239,8 @@
             <span class="text-sm opacity-80 ml-1">({{ active_entry.user.username }} · Rank #{{ active_entry.rank|default:"—" }} · {{ active_entry.points }} pts)</span>
         </div>
         {% if my_primary_entry %}
-        <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ my_primary_entry.id }}" class="btn btn-sm btn-neutral">
-            <i class="fas fa-arrow-left mr-1"></i>Back to My Bracket
+        <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id={{ my_primary_entry.id }}" class="btn btn-sm btn-neutral flex-nowrap whitespace-nowrap gap-1">
+            <i class="fas fa-arrow-left"></i><span>Back to My Bracket</span>
         </a>
         {% endif %}
     </div>
@@ -273,14 +280,23 @@
                     <span class="text-sm text-base-content/70">
                         Score: <strong class="text-base-content">{{ active_entry.points }}</strong> pts
                         {% if active_entry.upset_bonus_points %}(+{{ active_entry.upset_bonus_points }} upset){% endif %}
+                        {% if active_entry.bonus_team_points %}(+{{ active_entry.bonus_team_points }} bonus){% endif %}
                         · Max: <strong class="text-base-content">{{ active_entry.max_possible_points }}</strong>
+                    </span>
+                    {% endif %}
+
+                    {% if rules.bonus_team_enabled and active_entry and active_entry.bonus_team and not is_editable %}
+                    <span class="badge badge-accent badge-outline gap-1 {% if bonus_team_eliminated %}line-through opacity-70{% endif %}">
+                        <i class="fas fa-star"></i>
+                        Bonus: {% if active_entry.bonus_team_seed %}#{{ active_entry.bonus_team_seed }} {% endif %}{{ active_entry.bonus_team.name }}
+                        {% if active_entry.bonus_team_points %}(+{{ active_entry.bonus_team_points }}){% endif %}
                     </span>
                     {% endif %}
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
                     {% if is_locked and all_entries %}
-                    <select class="select select-bordered select-primary select-sm" aria-label="View league bracket" onchange="if(this.value) window.location.href='/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id=' + this.value">
+                    <select class="select select-bordered select-primary select-sm w-full sm:w-auto" aria-label="View league bracket" onchange="if(this.value) window.location.href='/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}&entry_id=' + this.value">
                         <option value="">View League Bracket...</option>
                         {% for e in all_entries %}
                         <option value="{{ e.id }}" {% if active_entry and e.id == active_entry.id %}selected{% endif %}>
@@ -293,15 +309,15 @@
                     {% if can_add_entry %}
                     <form method="post" action="{% url 'bracket_entry_create' current_pool.id %}">
                         {% csrf_token %}
-                        <button type="submit" class="btn btn-outline btn-sm">
-                            <i class="fas fa-plus mr-1"></i>New Bracket ({{ user_entries|length }}/{{ rules.max_entries_per_user }})
+                        <button type="submit" class="btn btn-outline btn-sm flex-nowrap whitespace-nowrap gap-1">
+                            <i class="fas fa-plus"></i><span>New Bracket ({{ user_entries|length }}/{{ rules.max_entries_per_user }})</span>
                         </button>
                     </form>
                     {% endif %}
 
                     {% if is_editable and active_entry %}
-                    <button type="button" id="save-bracket-btn" class="btn btn-primary btn-sm">
-                        <i class="fas fa-save mr-1"></i>Save Bracket
+                    <button type="button" id="save-bracket-btn" class="btn btn-primary btn-sm flex-nowrap whitespace-nowrap gap-1">
+                        <i class="fas fa-save"></i><span>Save Bracket</span>
                     </button>
                     {% endif %}
                 </div>
@@ -315,14 +331,17 @@
                 {% elif rules.upset_bonus_mode == 'seed_diff' %}
                 <span>· <strong>Upset Bonus:</strong> (Winner Seed − Loser Seed) × {{ rules.upset_seed_multiplier }}</span>
                 {% endif %}
+                {% if rules.bonus_team_enabled %}
+                <span>· <strong>Bonus Team:</strong> +Seed pts per win</span>
+                {% endif %}
                 {% if rules.against_the_spread_enabled %}
                 <span>· <strong>ATS Enabled</strong>{% if rules.force_hooks %} (Force Hooks){% endif %}</span>
                 {% endif %}
             </div>
 
             {% if is_editable and active_entry %}
-            <!-- Entry Name & Championship Tiebreaker Form Fields -->
-            <form id="bracket-save-form" method="post" action="{% url 'bracket_save' current_pool.id %}" class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3 pt-3 border-t border-base-300">
+            <!-- Entry Name, Bonus Team & Championship Tiebreaker Form Fields -->
+            <form id="bracket-save-form" method="post" action="{% url 'bracket_save' current_pool.id %}" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-3 pt-3 border-t border-base-300">
                 {% csrf_token %}
                 <input type="hidden" name="entry_id" value="{{ active_entry.id }}">
                 <input type="hidden" name="picks_json" id="picks-json-input" value="{}">
@@ -330,16 +349,33 @@
                     <label class="label py-1"><span class="label-text text-xs font-semibold">Bracket Name</span></label>
                     <input type="text" name="name" id="entry-name-input" value="{{ active_entry.name }}" maxlength="100" class="input input-bordered input-sm" />
                 </div>
+                {% if rules.bonus_team_enabled %}
+                <div class="form-control">
+                    <label class="label py-1">
+                        <span class="label-text text-xs font-semibold">
+                            <i class="fas fa-star text-accent mr-1"></i>Bonus Team (+Seed pts/win)
+                        </span>
+                    </label>
+                    <select name="bonus_team_id" id="bonus-team-input" class="select select-bordered select-accent select-sm w-full">
+                        <option value="">Select bonus team...</option>
+                        {% for ft in field_teams %}
+                        <option value="{{ ft.team.id }}" {% if active_entry.bonus_team_id == ft.team.id %}selected{% endif %}>
+                            #{{ ft.seed }} {{ ft.team.name }} (+{{ ft.seed }} pts/win)
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                {% endif %}
                 {% if rules.tiebreaker_enabled %}
                 <div class="form-control">
-                    <label class="label py-1"><span class="label-text text-xs font-semibold">Championship Combined Total Points (Tiebreaker)</span></label>
+                    <label class="label py-1"><span class="label-text text-xs font-semibold">Championship Total Pts (TB)</span></label>
                     <input type="number" name="championship_total_points_guess" id="tiebreaker-input" min="0" max="500" value="{{ active_entry.championship_total_points_guess|default:'' }}" placeholder="e.g. 142" class="input input-bordered input-sm" />
                 </div>
                 {% endif %}
-                <div class="flex items-end justify-end gap-2">
+                <div class="flex items-end justify-end gap-2 sm:col-span-2 lg:col-span-1">
                     <span id="bracket-save-status" class="text-xs self-center"></span>
-                    <button type="submit" class="btn btn-primary btn-sm">
-                        <i class="fas fa-check mr-1"></i>Submit Bracket
+                    <button type="submit" class="btn btn-primary btn-sm flex-nowrap whitespace-nowrap gap-1">
+                        <i class="fas fa-check"></i><span>Submit Bracket</span>
                     </button>
                 </div>
             </form>
@@ -531,6 +567,7 @@
     const slots = {{ bracket_json|safe }};
     const isEditable = {{ is_editable|yesno:"true,false" }};
     const tiebreakerEnabled = {{ rules.tiebreaker_enabled|yesno:"true,false" }};
+    const bonusTeamEnabled = {{ rules.bonus_team_enabled|yesno:"true,false" }};
     const saveUrl = "{% url 'bracket_save' current_pool.id %}";
     const entryId = {% if active_entry %}{{ active_entry.id }}{% else %}null{% endif %};
 
@@ -556,6 +593,19 @@
     Object.values(slots).forEach(function(s) {
         const key = (s.region && slotsBySection[s.region]) ? s.region : 'Final Four';
         slotsBySection[key].push(s.slot_code);
+    });
+
+    function isSectionComplete(sec) {
+        const codes = slotsBySection[sec] || [];
+        return codes.length > 0 && codes.every(function(c) { return !!picks[c]; });
+    }
+
+    // Track sections that have already been completed so editing an already-finished region stays put
+    const everCompletedSections = new Set();
+    sectionOrder.forEach(function(sec) {
+        if (isSectionComplete(sec)) {
+            everCompletedSections.add(sec);
+        }
     });
 
     function activateRegionTab(target) {
@@ -595,12 +645,39 @@
         if (!isEditable) return;
         const team = getTeamForSlotSide(slotCode, side);
         if (!team) return;
+        const slot = slots[slotCode];
+        const sec = (slot && slot.region && slotsBySection[slot.region]) ? slot.region : 'Final Four';
+        const wasComplete = isSectionComplete(sec);
+
         const prev = picks[slotCode];
         if (prev && prev.id !== team.id) {
             clearDownstreamIfReplaced(slotCode, prev.id);
         }
         picks[slotCode] = team;
         renderAll();
+
+        // Auto-advance to the next unfinished region only the first time this region is completed
+        if (!wasComplete && isSectionComplete(sec) && !everCompletedSections.has(sec)) {
+            everCompletedSections.add(sec);
+            const curIdx = sectionOrder.indexOf(sec);
+            let nextSec = null;
+            for (let offset = 1; offset < sectionOrder.length; offset++) {
+                const cand = sectionOrder[(curIdx + offset) % sectionOrder.length];
+                if (!isSectionComplete(cand)) {
+                    nextSec = cand;
+                    break;
+                }
+            }
+            if (nextSec) {
+                window.setTimeout(function() {
+                    activateRegionTab(nextSec);
+                    const tabsEl = document.getElementById('region-tabs');
+                    if (tabsEl) {
+                        tabsEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                }, 280);
+            }
+        }
     }
 
     function formatTeamHTML(team) {
@@ -614,7 +691,9 @@
         const count = Object.keys(picks).length;
         const remaining = Math.max(0, totalSlots - count);
         const tbInput = document.getElementById('tiebreaker-input');
+        const bonusInput = document.getElementById('bonus-team-input');
         const missingTiebreaker = tiebreakerEnabled && tbInput && tbInput.value.trim() === '';
+        const missingBonusTeam = bonusTeamEnabled && bonusInput && bonusInput.value.trim() === '';
 
         // Update toolbar progress badge
         const progressBadge = document.getElementById('picks-progress-badge');
@@ -659,7 +738,10 @@
                 banner.classList.add('alert-warning');
                 if (icon) icon.className = 'fas fa-exclamation-triangle';
                 title.textContent = 'Incomplete Bracket — ' + remaining + ' of ' + totalSlots + ' pick' + (remaining === 1 ? '' : 's') + ' remaining';
-                detail.textContent = 'You can save your progress anytime, but finish every region and Final Four before lock.' + (missingTiebreaker ? ' Also enter your Championship tiebreaker total.' : '');
+                const extras = [];
+                if (missingBonusTeam) extras.push('select your Bonus Team');
+                if (missingTiebreaker) extras.push('enter your Championship tiebreaker total');
+                detail.textContent = 'You can save your progress anytime, but finish every region and Final Four before lock.' + (extras.length ? ' Also ' + extras.join(' and ') + '.' : '');
                 chips.innerHTML = '';
                 unfinished.forEach(function(item) {
                     const chip = document.createElement('button');
@@ -669,11 +751,14 @@
                     chip.addEventListener('click', function() { activateRegionTab(item.name); });
                     chips.appendChild(chip);
                 });
-            } else if (missingTiebreaker) {
+            } else if (missingBonusTeam || missingTiebreaker) {
                 banner.classList.add('alert-warning');
                 if (icon) icon.className = 'fas fa-exclamation-circle';
-                title.textContent = 'All 63 games picked — enter your Championship Tiebreaker total!';
-                detail.textContent = 'Fill in your combined Championship points guess above, then click Submit Bracket.';
+                const needed = [];
+                if (missingBonusTeam) needed.push('Bonus Team');
+                if (missingTiebreaker) needed.push('Championship Tiebreaker total');
+                title.textContent = 'All 63 games picked — finish your ' + needed.join(' & ') + '!';
+                detail.textContent = 'Complete the field' + (needed.length > 1 ? 's' : '') + ' above, then click Submit Bracket.';
                 chips.innerHTML = '';
             } else {
                 banner.classList.add('alert-success');
@@ -749,6 +834,10 @@
     if (tbInputEl) {
         tbInputEl.addEventListener('input', updateCompletionUI);
     }
+    const bonusInputEl = document.getElementById('bonus-team-input');
+    if (bonusInputEl) {
+        bonusInputEl.addEventListener('change', updateCompletionUI);
+    }
 
     // Quick Save button via fetch JSON
     const saveBtn = document.getElementById('save-bracket-btn');
@@ -759,18 +848,24 @@
             const csrf = document.querySelector('#bracket-save-form input[name="csrfmiddlewaretoken"]').value;
             const nameInput = document.getElementById('entry-name-input');
             const tbInput = document.getElementById('tiebreaker-input');
+            const bonusInput = document.getElementById('bonus-team-input');
             const statusEl = document.getElementById('bracket-save-status');
+
+            const payload = {
+                entry_id: entryId,
+                picks: map,
+                name: nameInput ? nameInput.value : null,
+                championship_total_points_guess: tbInput && tbInput.value !== '' ? Number(tbInput.value) : null
+            };
+            if (bonusInput) {
+                payload.bonus_team_id = bonusInput.value !== '' ? Number(bonusInput.value) : null;
+            }
 
             saveBtn.disabled = true;
             fetch(saveUrl, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf},
-                body: JSON.stringify({
-                    entry_id: entryId,
-                    picks: map,
-                    name: nameInput ? nameInput.value : null,
-                    championship_total_points_guess: tbInput && tbInput.value !== '' ? Number(tbInput.value) : null
-                })
+                body: JSON.stringify(payload)
             })
             .then(function(r) { return r.json(); })
             .then(function(data) {

@@ -13,22 +13,26 @@
             <p class="text-sm text-base-content/70 mt-1">{{ current_league.name }} · {{ current_pool.display_name }}</p>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-            {% if manageable_leagues.count > 1 %}
-            <select class="select select-bordered select-primary select-sm" data-league-selector>
-                {% for lg in manageable_leagues %}
-                <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
-                {% endfor %}
-            </select>
+        <div class="w-full md:w-auto flex flex-col sm:flex-row sm:items-center md:justify-end gap-2">
+            {% if manageable_leagues.count > 1 or league_pools|length > 1 %}
+            <div class="grid {% if manageable_leagues.count > 1 and league_pools|length > 1 %}grid-cols-2{% else %}grid-cols-1{% endif %} md:flex gap-2 w-full md:w-auto">
+                {% if manageable_leagues.count > 1 %}
+                <select class="select select-bordered select-primary select-sm w-full md:w-auto min-w-0" data-league-selector>
+                    {% for lg in manageable_leagues %}
+                    <option value="{{ lg.id }}" {% if lg.id == current_league.id %}selected{% endif %}>{{ lg.name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+                {% if league_pools|length > 1 %}
+                <select class="select select-bordered select-secondary select-sm w-full md:w-auto min-w-0" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
+                    {% for p in league_pools %}
+                    <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
             {% endif %}
-            {% if league_pools|length > 1 %}
-            <select class="select select-bordered select-secondary select-sm" data-pool-selector data-league-id="{{ current_league.id }}" aria-label="Select pool">
-                {% for p in league_pools %}
-                <option value="{{ p.id }}" {% if p.id == current_pool.id %}selected{% endif %}>{{ p.display_name }}</option>
-                {% endfor %}
-            </select>
-            {% endif %}
-            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm">
+            <a href="/picks/?league_id={{ current_league.id }}&pool_id={{ current_pool.id }}" class="btn btn-outline btn-sm w-full sm:w-auto">
                 <i class="fas fa-shield-halved mr-1"></i>Survivor Picks
             </a>
         </div>
@@ -110,7 +114,7 @@
                     <input type="checkbox" name="allow_elite_8_same_day_combo" class="checkbox checkbox-accent mt-0.5" {% if rules.allow_elite_8_same_day_combo %}checked{% endif %} />
                     <div>
                         <div class="font-semibold text-sm">Allow 2-Team Elite 8 Same-Day Combo</div>
-                        <div class="text-xs text-base-content/60">Lets players pick 2 teams on Elite 8 Day 1 (from 2 different games) to cover both Elite 8 days, since games are split 2 per day.</div>
+                        <div class="text-xs text-base-content/60">Treats Elite 8 Sat &amp; Sun as one combined period and lets players pick 2 teams on Day 1 to cover both days (Sat and Sun losses tie).</div>
                     </div>
                 </label>
 
@@ -161,6 +165,36 @@
                         <div class="text-xs text-base-content/60">Start Survivor during the Tuesday/Wednesday First Four instead of Round of 64.</div>
                     </div>
                 </label>
+            </div>
+
+            <div class="divider my-0"></div>
+
+            <!-- Tiebreakers -->
+            <div class="space-y-3">
+                <h3 class="font-bold text-lg"><i class="fas fa-balance-scale text-warning mr-1"></i>Tiebreakers</h3>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <label class="label cursor-pointer justify-start gap-3 items-start">
+                        <input type="checkbox" name="tiebreaker_seed_total" class="checkbox checkbox-primary mt-0.5" {% if rules.tiebreaker_seed_total %}checked{% endif %} />
+                        <div>
+                            <div class="font-semibold text-sm">Seed Total Tiebreaker</div>
+                            <div class="text-xs text-base-content/60">Higher sum of seeds across winning picks breaks ties.</div>
+                        </div>
+                    </label>
+                    <label class="label cursor-pointer justify-start gap-3 items-start">
+                        <input type="checkbox" name="tiebreaker_championship_pick" class="checkbox checkbox-accent mt-0.5" {% if rules.tiebreaker_championship_pick %}checked{% endif %} />
+                        <div>
+                            <div class="font-semibold text-sm">National Championship Pick</div>
+                            <div class="text-xs text-base-content/60">Players pick the Natty winner once the Championship matchup is set.</div>
+                        </div>
+                    </label>
+                    <div class="form-control">
+                        <label class="label py-1"><span class="label-text text-xs font-semibold">Tiebreaker Priority (When Both Enabled)</span></label>
+                        <select name="tiebreaker_order" class="select select-bordered select-sm">
+                            <option value="natty_then_seed" {% if rules.tiebreaker_order == 'natty_then_seed' %}selected{% endif %}>Championship Pick, then Seed Total</option>
+                            <option value="seed_then_natty" {% if rules.tiebreaker_order == 'seed_then_natty' %}selected{% endif %}>Seed Total, then Championship Pick</option>
+                        </select>
+                    </div>
+                </div>
             </div>
 
             <div class="divider my-0"></div>

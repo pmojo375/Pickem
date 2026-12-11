@@ -26,6 +26,7 @@ urlpatterns = [
     path('pools/<int:pool_id>/bracket/sync/', pool_views.bracket_sync_tree_view, name='bracket_sync_tree'),
     # March Madness Survivor action endpoints
     path('pools/<int:pool_id>/survivor/pick/', pool_views.survivor_pick_submit_view, name='survivor_pick_submit'),
+    path('pools/<int:pool_id>/survivor/tiebreak/', pool_views.survivor_natty_tiebreak_view, name='survivor_natty_tiebreak'),
     path('pools/<int:pool_id>/survivor/picks/<int:pick_id>/remove/', pool_views.survivor_pick_remove_view, name='survivor_pick_remove'),
     path('pools/<int:pool_id>/survivor/entries/create/', pool_views.survivor_entry_create_view, name='survivor_entry_create'),
     path('pools/<int:pool_id>/survivor/rules/save/', pool_views.survivor_save_rules_view, name='survivor_save_rules'),

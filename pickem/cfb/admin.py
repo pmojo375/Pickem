@@ -449,10 +449,10 @@ class BracketSlotAdmin(admin.ModelAdmin):
 
 @admin.register(BracketEntry)
 class BracketEntryAdmin(admin.ModelAdmin):
-    list_display = ("display_name", "pool", "season", "user", "points", "upset_bonus_points", "max_possible_points", "rank", "is_submitted")
+    list_display = ("display_name", "pool", "season", "user", "points", "upset_bonus_points", "bonus_team_points", "max_possible_points", "rank", "is_submitted")
     list_filter = ("season", "is_submitted", "pool")
     search_fields = ("name", "user__username", "pool__name")
-    autocomplete_fields = ("pool", "league", "season", "user")
+    autocomplete_fields = ("pool", "league", "season", "user", "bonus_team")
 
 
 @admin.register(BracketPick)
@@ -473,9 +473,11 @@ class SurvivorRulesAdmin(admin.ModelAdmin):
         "strikes_allowed",
         "picks_per_day",
         "allow_elite_8_same_day_combo",
+        "tiebreaker_seed_total",
+        "tiebreaker_championship_pick",
         "against_the_spread_enabled",
     )
-    list_filter = ("season", "slate_mode", "allow_elite_8_same_day_combo", "against_the_spread_enabled")
+    list_filter = ("season", "slate_mode", "allow_elite_8_same_day_combo", "tiebreaker_seed_total", "tiebreaker_championship_pick", "against_the_spread_enabled")
     search_fields = ("pool__name", "league__name")
     autocomplete_fields = ("pool", "league", "season")
 
@@ -490,10 +492,10 @@ class SurvivorDayAdmin(admin.ModelAdmin):
 
 @admin.register(SurvivorEntry)
 class SurvivorEntryAdmin(admin.ModelAdmin):
-    list_display = ("display_name", "pool", "season", "user", "is_alive", "strikes", "days_survived", "rank")
+    list_display = ("display_name", "pool", "season", "user", "is_alive", "strikes", "days_survived", "seed_total", "championship_tiebreak_team", "rank")
     list_filter = ("season", "is_alive", "pool")
     search_fields = ("name", "user__username", "pool__name")
-    autocomplete_fields = ("pool", "league", "season", "user", "eliminated_on_day")
+    autocomplete_fields = ("pool", "league", "season", "user", "eliminated_on_day", "championship_tiebreak_team")
 
 
 @admin.register(SurvivorPick)
