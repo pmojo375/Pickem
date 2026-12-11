@@ -2910,6 +2910,18 @@ def settings_view(request):
             )
         )
 
+    payout_weeks_by_end = services.payouts.resolve_league_weeks_counts_by_end_period(
+        season_weeks,
+        season_id=active_season.id if active_season else None,
+        pool_id=pool.id if pool else (league_rules.pool_id if league_rules else None),
+        league_id=league.id if league else None,
+    )
+    payout_weeks_default = payout_weeks_by_end.get(None, services.payouts.WEEKS_IN_SEASON)
+    for w in season_weeks:
+        w.payout_weeks_count = payout_weeks_by_end.get(w.id, payout_weeks_default)
+    selected_end_id = league_rules.season_end_period_id if league_rules else None
+    payout_weeks_count = payout_weeks_by_end.get(selected_end_id, payout_weeks_default)
+
     provider_configured = (
         is_sport_provider_configured(pool.sport)
         if pool
@@ -2930,6 +2942,8 @@ def settings_view(request):
         "all_seasons": all_seasons,
         "active_season": active_season,
         "season_weeks": season_weeks,
+        "payout_weeks_count": payout_weeks_count,
+        "payout_weeks_default": payout_weeks_default,
         "weekly_payout_structure_json": weekly_payout_structure_json,
         "season_payout_structure_json": season_payout_structure_json,
         "league_member_count": league_member_count,

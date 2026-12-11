@@ -43,7 +43,7 @@
                 </h4>
                 <p class="text-sm text-base-content/70 mb-3">
                     ${{ payout_summary.weekly_pool|floatformat:2 }} per week
-                    ({{ payout_summary.weekly_percent|floatformat:2 }}% of the pool ÷ {{ payout_summary.weeks_in_season }} weeks)
+                    ({{ payout_summary.weekly_percent|floatformat:2 }}% of the pool ÷ {{ payout_summary.weeks_in_season }} week{{ payout_summary.weeks_in_season|pluralize }})
                 </p>
                 {% if payout_summary.weekly_places %}
                 <ul class="space-y-2">

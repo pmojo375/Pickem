@@ -515,9 +515,10 @@
                         </span>
                     </label>
                     <select name="season_end_week" id="season_end_week" class="select select-bordered">
-                        <option value="">Not set — season stays open</option>
+                        <option value="" data-weeks-count="{{ payout_weeks_default|default:12 }}">Not set — season stays open</option>
                         {% for week in season_weeks %}
                         <option value="{{ week.id }}"
+                                data-weeks-count="{{ week.payout_weeks_count }}"
                                 {% if league_rules.season_end_period_id == week.id %}selected{% endif %}>
                             {{ week.display_name }}{% if week.season_type != 'regular' and week.period_type == 'week' %} ({{ week.season_type }}){% endif %}
                             · {{ week.start_date }} – {{ week.end_date }}
@@ -576,7 +577,7 @@
                                 <span class="text-lg font-bold text-info" id="calc-weekly-pool">$0.00</span>
                             </div>
                             <div class="text-sm text-base-content/70 mb-3" id="weekly-pool-description">
-                                (0% of total pool ÷ 12 weeks)
+                                (0% of total pool ÷ {{ payout_weeks_count|default:12 }} week{{ payout_weeks_count|default:12|pluralize }})
                             </div>
                             <div id="weekly-payout-breakdown" class="space-y-2">
                                 <!-- Dynamic breakdown will be added here -->
@@ -2184,8 +2185,20 @@
     validatePayoutStructure();
     
     // Payout Calculator
-    const WEEKS_IN_SEASON = 12; // Constant for number of weeks
+    const DEFAULT_WEEKS_IN_SEASON = {{ payout_weeks_default|default:12 }};
+    const INITIAL_WEEKS_IN_SEASON = {{ payout_weeks_count|default:12 }};
     const memberCount = {{ league_member_count }};
+
+    function getWeeksInSeason() {
+      const seasonEndSelect = document.getElementById('season_end_week');
+      if (seasonEndSelect && seasonEndSelect.selectedOptions && seasonEndSelect.selectedOptions.length > 0) {
+        const raw = parseInt(seasonEndSelect.selectedOptions[0].getAttribute('data-weeks-count') || '', 10);
+        if (!Number.isNaN(raw) && raw > 0) {
+          return raw;
+        }
+      }
+      return INITIAL_WEEKS_IN_SEASON || DEFAULT_WEEKS_IN_SEASON || 12;
+    }
     
     function updatePayoutCalculator() {
       const entryFeeInput = document.getElementById('entry_fee');
@@ -2197,6 +2210,7 @@
       const entryFee = parseFloat(entryFeeInput?.value || 0) || 0;
       const weeklyPercent = parseFloat(weeklyPercentInput?.value || 0) || 0;
       const seasonPercent = parseFloat(seasonPercentInput?.value || 0) || 0;
+      const weeksInSeason = getWeeksInSeason();
       
       // Calculate total pool
       const totalPool = entryFee * memberCount;
@@ -2206,7 +2220,8 @@
         memberCount,
         totalPool,
         weeklyPercent,
-        seasonPercent
+        seasonPercent,
+        weeksInSeason
       });
       
       // Update basic stats
@@ -2216,11 +2231,11 @@
       if (calcTotalPool) calcTotalPool.textContent = '$' + totalPool.toFixed(2);
       
       // Calculate weekly pool (percent of total pool divided by weeks)
-      const weeklyPool = (totalPool * weeklyPercent / 100) / WEEKS_IN_SEASON;
+      const weeklyPool = (totalPool * weeklyPercent / 100) / weeksInSeason;
       const calcWeeklyPool = document.getElementById('calc-weekly-pool');
       const weeklyPoolDesc = document.getElementById('weekly-pool-description');
       if (calcWeeklyPool) calcWeeklyPool.textContent = '$' + weeklyPool.toFixed(2);
-      if (weeklyPoolDesc) weeklyPoolDesc.textContent = `(${weeklyPercent.toFixed(2)}% of total pool ÷ ${WEEKS_IN_SEASON} weeks)`;
+      if (weeklyPoolDesc) weeklyPoolDesc.textContent = `(${weeklyPercent.toFixed(2)}% of total pool ÷ ${weeksInSeason} ${weeksInSeason === 1 ? 'week' : 'weeks'})`;
       
       // Calculate season pool
       const seasonPool = totalPool * seasonPercent / 100;
@@ -2400,7 +2415,7 @@
       
       if (type === 'weekly') {
         const weeklyPercent = parseFloat(document.getElementById('weekly_payout_percent')?.value || 0) || 0;
-        const weeklyPool = (totalPool * weeklyPercent / 100) / WEEKS_IN_SEASON;
+        const weeklyPool = (totalPool * weeklyPercent / 100) / getWeeksInSeason();
         if (weeklyPercent > 0 && weeklyPool > 0) {
           updateWeeklyPayoutBreakdown(weeklyPool);
         }
@@ -2475,6 +2490,14 @@
         entryFeeInput.addEventListener(eventType, updatePayoutCalculator);
       });
     }
+
+    const seasonEndWeekSelect = document.getElementById('season_end_week');
+    if (seasonEndWeekSelect) {
+      seasonEndWeekSelect.addEventListener('change', function() {
+        updatePayoutCalculator();
+        updateBreakdownForType('weekly');
+      });
+    }
     
     if (weeklyPayoutPercent) {
       weeklyPayoutPercent.addEventListener('input', updatePayoutCalculator);
@@ -2526,7 +2549,7 @@
           const totalPool = entryFee * memberCount;
           const weeklyPercent = parseFloat(document.getElementById('weekly_payout_percent')?.value || 0) || 0;
           const seasonPercent = parseFloat(document.getElementById('season_payout_percent')?.value || 0) || 0;
-          const weeklyPool = (totalPool * weeklyPercent / 100) / WEEKS_IN_SEASON;
+          const weeklyPool = (totalPool * weeklyPercent / 100) / getWeeksInSeason();
           const seasonPool = totalPool * seasonPercent / 100;
           
           // Update breakdowns directly
