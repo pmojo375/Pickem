@@ -721,6 +721,117 @@ class PayoutSummaryTests(TestCase):
         self.assertEqual(by_user[2]["prize_amount"], Decimal("15.00"))
         self.assertEqual(by_user[3]["prize_amount"], Decimal("15.00"))
 
+    def _create_cfb_season_periods(self, *, regular_weeks=15, include_postseason=True, in_future=True):
+        from datetime import timedelta
+        from django.utils import timezone
+        from cfb.models import Period
+
+        base = timezone.now() + timedelta(days=7) if in_future else timezone.now() - timedelta(days=150)
+        periods = []
+        for i in range(1, regular_weeks + 1):
+            start = base + timedelta(days=(i - 1) * 7)
+            periods.append(
+                Period.objects.create(
+                    season=self.season,
+                    number=i,
+                    season_type="regular",
+                    start_at=start,
+                    end_at=start + timedelta(days=6),
+                )
+            )
+        if include_postseason:
+            start = base + timedelta(days=regular_weeks * 7)
+            periods.append(
+                Period.objects.create(
+                    season=self.season,
+                    number=1,
+                    season_type="postseason",
+                    start_at=start,
+                    end_at=start + timedelta(days=14),
+                )
+            )
+        return periods
+
+    def _add_slate_game(self, period, team_a, team_b):
+        from cfb.models import Game, LeagueGame
+
+        g = Game.objects.create(
+            season=self.season,
+            period=period,
+            home_team=team_a,
+            away_team=team_b,
+            kickoff=period.start_at,
+        )
+        LeagueGame.objects.create(
+            league=self.league,
+            pool=self.rules.pool,
+            game=g,
+            is_active=True,
+        )
+        return g
+
+    def test_weekly_payout_uses_actual_season_and_end_week_count(self):
+        periods = self._create_cfb_season_periods(regular_weeks=15, include_postseason=True, in_future=True)
+
+        # Unset season_end_period -> defaults to the 15 regular weeks (not hardcoded 12)
+        summary_default = build_payout_summary(self.rules, member_count=10)
+        self.assertEqual(summary_default["weeks_in_season"], 15)
+        self.assertEqual(summary_default["weekly_pool"], Decimal("13.33"))  # $200 / 15
+        self.assertEqual(summary_default["weekly_places"][0]["amount"], Decimal("13.33"))
+
+        # Set season_end_period = Week 14 -> divides by 14
+        self.rules.season_end_period = periods[13]
+        self.rules.save(update_fields=["season_end_period"])
+        summary_14 = build_payout_summary(self.rules, member_count=10)
+        self.assertEqual(summary_14["weeks_in_season"], 14)
+        self.assertEqual(summary_14["weekly_pool"], Decimal("14.29"))  # $200 / 14
+
+        # Set season_end_period = Postseason Week 1 -> divides by 16
+        self.rules.season_end_period = periods[-1]
+        self.rules.save(update_fields=["season_end_period"])
+        summary_16 = build_payout_summary(self.rules, member_count=10)
+        self.assertEqual(summary_16["weeks_in_season"], 16)
+        self.assertEqual(summary_16["weekly_pool"], Decimal("12.50"))  # $200 / 16
+
+    def test_weekly_payout_excludes_skipped_past_weeks_and_matches_views(self):
+        from cfb.models import Team
+
+        periods = self._create_cfb_season_periods(regular_weeks=15, include_postseason=True, in_future=False)
+        t1 = Team.objects.create(season=self.season, name="Michigan", classification="fbs")
+        t2 = Team.objects.create(season=self.season, name="Ohio State", classification="fbs")
+
+        # League played Weeks 1..14 and Postseason Week 1, skipping Week 15 (15 played weeks total)
+        for p in periods[:14]:
+            self._add_slate_game(p, t1, t2)
+        self._add_slate_game(periods[-1], t1, t2)
+
+        self.rules.season_end_period = periods[-1]
+        self.rules.save(update_fields=["season_end_period"])
+        summary_skip = build_payout_summary(self.rules, member_count=10)
+        self.assertEqual(summary_skip["weeks_in_season"], 15)
+        self.assertEqual(summary_skip["weekly_pool"], Decimal("13.33"))
+
+        # Verify League Detail and Settings views expose the dynamic week count
+        self.client.force_login(self.owner)
+        detail_resp = self.client.get(f"/leagues/{self.league.id}/")
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertContains(detail_resp, "÷ 15 weeks")
+
+        settings_resp = self.client.get(f"/settings/?league_id={self.league.id}")
+        self.assertEqual(settings_resp.status_code, 200)
+        self.assertEqual(settings_resp.context["payout_weeks_count"], 15)
+        self.assertContains(settings_resp, 'data-weeks-count="15"')
+        self.assertContains(settings_resp, 'data-weeks-count="14"')
+
+        # Without season_end_period on a finished 14-week regular season (only Weeks 1..14 played, no postseason)
+        self.rules.season_end_period = None
+        self.rules.save(update_fields=["season_end_period"])
+        from cfb.models import LeagueGame
+        LeagueGame.objects.filter(league=self.league, game__period=periods[-1]).delete()
+        summary_finished_14 = build_payout_summary(self.rules, member_count=10)
+        self.assertEqual(summary_finished_14["weeks_in_season"], 14)
+        self.assertEqual(summary_finished_14["weekly_pool"], Decimal("14.29"))
+
 
 class MemberRulesViewTests(TestCase):
     def setUp(self):

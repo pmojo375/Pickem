@@ -1,9 +1,10 @@
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Set
 
+from django.db.models import Case, IntegerField, Value, When
 from django.utils import timezone
 
-from cfb.models import Game, League, LeagueRules, Period, Pool
+from cfb.models import Game, League, LeagueGame, LeagueRules, Period, Pool
 
 WEEKS_IN_SEASON = 12
 MONEY = Decimal("0.01")
@@ -394,7 +395,181 @@ def apply_standings_money_columns(
         row["prize_total_amount"] = _money(total) if has_any else None
 
 
-def build_payout_summary(league_rules: Optional[LeagueRules], member_count: int) -> Optional[Dict[str, Any]]:
+def _ordered_season_periods(season_id: int) -> List[Period]:
+    """Return all Period rows for `season_id` in canonical season order."""
+    return list(
+        Period.objects.filter(season_id=season_id)
+        .order_by(
+            Case(
+                When(season_type="regular", then=Value(0)),
+                When(season_type="postseason", then=Value(1)),
+                default=Value(2),
+                output_field=IntegerField(),
+            ),
+            "number",
+        )
+        .only("id", "season_type", "number", "end_at")
+    )
+
+
+def _league_slate_period_ids(
+    season_id: int,
+    *,
+    pool_id: Optional[int] = None,
+    league_id: Optional[int] = None,
+) -> Set[int]:
+    """Return distinct period IDs that have at least one active selected game for this pool/league."""
+    qs = LeagueGame.objects.filter(
+        is_active=True,
+        game__season_id=season_id,
+        game__period_id__isnull=False,
+    )
+    if pool_id:
+        qs = qs.filter(pool_id=pool_id)
+    elif league_id:
+        qs = qs.filter(league_id=league_id)
+    else:
+        return set()
+    return set(qs.values_list("game__period_id", flat=True).distinct())
+
+
+def _count_weeks_for_periods(
+    ordered_periods: Sequence[Period],
+    slate_period_ids: Set[int],
+    *,
+    season_end_period_id: Optional[int] = None,
+    now=None,
+    fallback: int = WEEKS_IN_SEASON,
+) -> int:
+    """
+    Compute the number of weeks a league runs given the season's ordered periods,
+    the periods with active game slates, and an optional configured season end period.
+    """
+    if not ordered_periods:
+        return fallback
+
+    now = now or timezone.now()
+    has_explicit_end = False
+    scoped_periods: List[Period] = list(ordered_periods)
+
+    if season_end_period_id:
+        end_idx = next(
+            (idx for idx, p in enumerate(ordered_periods) if p.id == season_end_period_id),
+            None,
+        )
+        if end_idx is not None:
+            scoped_periods = list(ordered_periods[: end_idx + 1])
+            has_explicit_end = True
+
+    if not has_explicit_end:
+        regular_and_played = [
+            p for p in ordered_periods if p.season_type == "regular" or p.id in slate_period_ids
+        ]
+        if regular_and_played:
+            scoped_periods = regular_and_played
+
+    if not slate_period_ids:
+        return max(1, len(scoped_periods))
+
+    max_slate_idx = -1
+    for idx, p in enumerate(scoped_periods):
+        if p.id in slate_period_ids:
+            max_slate_idx = idx
+
+    if max_slate_idx == -1:
+        return max(1, len(scoped_periods))
+
+    count = 0
+    for idx, p in enumerate(scoped_periods):
+        if p.id in slate_period_ids:
+            count += 1
+        elif idx < max_slate_idx:
+            # Past period before the latest played slate with no selected games (e.g. skipped week / late start)
+            continue
+        else:
+            # Remaining periods after the latest selected slate
+            if has_explicit_end or (p.end_at is not None and p.end_at >= now):
+                count += 1
+
+    return max(1, count)
+
+
+def resolve_league_weeks_count(
+    league_rules: Optional[LeagueRules],
+    *,
+    now=None,
+    fallback: int = WEEKS_IN_SEASON,
+) -> int:
+    """Return the actual number of weeks in a league/pool's season for weekly payout splits."""
+    if not league_rules or not league_rules.season_id:
+        return fallback
+
+    ordered_periods = _ordered_season_periods(league_rules.season_id)
+    if not ordered_periods:
+        return fallback
+
+    slate_period_ids = _league_slate_period_ids(
+        league_rules.season_id,
+        pool_id=league_rules.pool_id,
+        league_id=league_rules.league_id,
+    )
+    return _count_weeks_for_periods(
+        ordered_periods,
+        slate_period_ids,
+        season_end_period_id=league_rules.season_end_period_id,
+        now=now,
+        fallback=fallback,
+    )
+
+
+def resolve_league_weeks_counts_by_end_period(
+    ordered_periods: Sequence[Period],
+    *,
+    season_id: Optional[int] = None,
+    pool_id: Optional[int] = None,
+    league_id: Optional[int] = None,
+    now=None,
+    fallback: int = WEEKS_IN_SEASON,
+) -> Dict[Optional[int], int]:
+    """
+    Compute the league week count for each candidate `season_end_period_id` (plus `None` for unset)
+    using a single query, for live updates in the Settings payout calculator.
+    """
+    if not ordered_periods:
+        return {None: fallback}
+
+    slate_period_ids = (
+        _league_slate_period_ids(season_id, pool_id=pool_id, league_id=league_id)
+        if season_id
+        else set()
+    )
+    now = now or timezone.now()
+    counts: Dict[Optional[int], int] = {
+        None: _count_weeks_for_periods(
+            ordered_periods,
+            slate_period_ids,
+            season_end_period_id=None,
+            now=now,
+            fallback=fallback,
+        )
+    }
+    for p in ordered_periods:
+        counts[p.id] = _count_weeks_for_periods(
+            ordered_periods,
+            slate_period_ids,
+            season_end_period_id=p.id,
+            now=now,
+            fallback=fallback,
+        )
+    return counts
+
+
+def build_payout_summary(
+    league_rules: Optional[LeagueRules],
+    member_count: int,
+    *,
+    weeks_in_season: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
     """Dollar amounts and place breakdown for a league's entry fee and payouts."""
     if not league_rules:
         return None
@@ -410,9 +585,15 @@ def build_payout_summary(league_rules: Optional[LeagueRules], member_count: int)
     if not has_entry and not has_weekly and not has_season:
         return None
 
+    weeks_count = (
+        int(weeks_in_season)
+        if (weeks_in_season is not None and int(weeks_in_season) > 0)
+        else resolve_league_weeks_count(league_rules)
+    )
+
     total_pool = _money(entry_fee * member_count)
     weekly_pool = (
-        _money((total_pool * weekly_percent / Decimal("100")) / Decimal(WEEKS_IN_SEASON))
+        _money((total_pool * weekly_percent / Decimal("100")) / Decimal(weeks_count))
         if has_weekly
         else Decimal("0.00")
     )
@@ -430,7 +611,7 @@ def build_payout_summary(league_rules: Optional[LeagueRules], member_count: int)
         "entry_fee": _money(entry_fee),
         "member_count": member_count,
         "total_pool": total_pool,
-        "weeks_in_season": WEEKS_IN_SEASON,
+        "weeks_in_season": weeks_count,
         "weekly_percent": weekly_percent,
         "season_percent": season_percent,
         "weekly_pool": weekly_pool,
