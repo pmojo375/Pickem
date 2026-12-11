@@ -1434,6 +1434,14 @@ class MarchMadnessRulesAndUXTests(TestCase):
         self.assertEqual(entry.bonus_team_id, self.t5.id)
         self.assertEqual(entry.bonus_team_seed, 11)
 
+        # Verify Bonus Team dropdown renders non-empty option values, labels, and selected attribute
+        picks_resp = self.client.get(reverse("picks"), {"league_id": self.league.id, "pool_id": self.bracket_pool.id})
+        self.assertEqual(picks_resp.status_code, 200)
+        self.assertContains(picks_resp, f'value="{self.t5.id}" selected')
+        self.assertContains(picks_resp, "#11 VCU (+11 pts/win)")
+        self.assertContains(picks_resp, f'value="{self.t1.id}"')
+        self.assertContains(picks_resp, "#1 Duke (+1 pts/win)")
+
         # Before lock: Bonus Team hidden on standings; Edit button has flex-nowrap whitespace-nowrap
         resp_open = self.client.get(reverse("standings"), {"league_id": self.league.id, "pool_id": self.bracket_pool.id})
         self.assertEqual(resp_open.status_code, 200)

@@ -359,8 +359,8 @@
                     <select name="bonus_team_id" id="bonus-team-input" class="select select-bordered select-accent select-sm w-full">
                         <option value="">Select bonus team...</option>
                         {% for ft in field_teams %}
-                        <option value="{{ ft.team.id }}" {% if active_entry.bonus_team_id == ft.team.id %}selected{% endif %}>
-                            #{{ ft.seed }} {{ ft.team.name }} (+{{ ft.seed }} pts/win)
+                        <option value="{{ ft.id }}" {% if active_entry.bonus_team_id == ft.id %}selected{% endif %}>
+                            #{{ ft.seed }} {{ ft.name }} (+{{ ft.seed }} pts/win)
                         </option>
                         {% endfor %}
                     </select>
