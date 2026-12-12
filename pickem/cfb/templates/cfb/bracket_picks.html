@@ -379,6 +379,43 @@
                     </button>
                 </div>
             </form>
+
+            {% if bracket.r64_populated > 0 %}
+            <!-- Auto-Fill Bracket Toolbar -->
+            <div class="mt-3 pt-3 border-t border-base-300" id="autofill-toolbar">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+                    <div class="flex flex-wrap items-center gap-2 text-xs font-semibold text-base-content/80">
+                        <span><i class="fas fa-wand-magic-sparkles text-primary mr-1"></i>Auto-Fill Bracket</span>
+                        <span id="autofill-feedback" class="font-normal text-primary hidden sm:inline"></span>
+                    </div>
+                    <label class="label cursor-pointer justify-start sm:justify-end gap-2 py-0">
+                        <input type="checkbox" id="autofill-empty-only" class="checkbox checkbox-xs checkbox-primary" />
+                        <span class="label-text text-xs text-base-content/70">Fill empty picks only</span>
+                    </label>
+                </div>
+                <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
+                    <button type="button" class="btn btn-xs btn-outline btn-primary flex-nowrap whitespace-nowrap gap-1" data-autofill-mode="smart" title="Realistic NCAA Tournament seed-weighted odds with believable upsets">
+                        <i class="fas fa-brain"></i><span>Smart Picks</span>
+                    </button>
+                    <button type="button" class="btn btn-xs btn-outline flex-nowrap whitespace-nowrap gap-1" data-autofill-mode="chalk" title="Always advance the higher seed (favorites)">
+                        <i class="fas fa-chess-king"></i><span>Chalk</span>
+                    </button>
+                    <button type="button" class="btn btn-xs btn-outline btn-warning flex-nowrap whitespace-nowrap gap-1" data-autofill-mode="upsets" title="Chaos mode: favors underdogs and Cinderella runs">
+                        <i class="fas fa-fire"></i><span>Chaos / Upsets</span>
+                    </button>
+                    <button type="button" class="btn btn-xs btn-outline btn-secondary flex-nowrap whitespace-nowrap gap-1" data-autofill-mode="random" title="Pure 50/50 coin flip for every matchup">
+                        <i class="fas fa-dice"></i><span>Coin Flip</span>
+                    </button>
+                    <button type="button" class="btn btn-xs btn-outline btn-accent flex-nowrap whitespace-nowrap gap-1" data-autofill-mode="record" title="Pick the team with the best season win percentage">
+                        <i class="fas fa-chart-line"></i><span>Best Record</span>
+                    </button>
+                    <button type="button" id="clear-bracket-btn" class="btn btn-xs btn-ghost text-error flex-nowrap whitespace-nowrap gap-1 sm:ml-auto" title="Clear all picks in this bracket">
+                        <i class="fas fa-eraser"></i><span>Clear</span>
+                    </button>
+                </div>
+                <div id="autofill-feedback-mobile" class="text-xs text-primary mt-1.5 sm:hidden hidden"></div>
+            </div>
+            {% endif %}
             {% endif %}
         </div>
     </div>
@@ -886,6 +923,217 @@
                 }
             })
             .finally(function() { saveBtn.disabled = false; });
+        });
+    }
+
+    // Auto-Fill Bracket strategies
+    const R64_FAVORITE_WIN_RATES = {
+        '1-16': 0.985,
+        '2-15': 0.93,
+        '3-14': 0.85,
+        '4-13': 0.79,
+        '5-12': 0.65,
+        '6-11': 0.62,
+        '7-10': 0.61,
+        '8-9': 0.51
+    };
+
+    const AUTOFILL_LABELS = {
+        smart: 'Smart Picks',
+        chalk: 'Chalk',
+        upsets: 'Chaos / Upsets',
+        random: 'Coin Flip',
+        record: 'Best Record'
+    };
+
+    function getTeamWinPct(team) {
+        if (!team) return null;
+        const wins = Number(team.record_wins || 0);
+        const losses = Number(team.record_losses || 0);
+        const total = wins + losses;
+        return total > 0 ? (wins / total) : null;
+    }
+
+    function pickWinnerByMode(top, bottom, mode, roundNumber) {
+        if (!top) return bottom;
+        if (!bottom) return top;
+
+        const sTop = Number(top.seed || 8);
+        const sBot = Number(bottom.seed || 8);
+        const pctTop = getTeamWinPct(top);
+        const pctBot = getTeamWinPct(bottom);
+
+        if (mode === 'random') {
+            return Math.random() < 0.5 ? top : bottom;
+        }
+
+        if (mode === 'chalk') {
+            if (sTop !== sBot) return sTop < sBot ? top : bottom;
+            if (pctTop !== null && pctBot !== null && Math.abs(pctTop - pctBot) > 0.0001) {
+                return pctTop > pctBot ? top : bottom;
+            }
+            return Math.random() < 0.5 ? top : bottom;
+        }
+
+        if (mode === 'record') {
+            if (pctTop !== null && pctBot !== null && Math.abs(pctTop - pctBot) > 0.0001) {
+                return pctTop > pctBot ? top : bottom;
+            }
+            const wTop = Number(top.record_wins || 0);
+            const wBot = Number(bottom.record_wins || 0);
+            if (wTop !== wBot) return wTop > wBot ? top : bottom;
+            if (sTop !== sBot) return sTop < sBot ? top : bottom;
+            return Math.random() < 0.5 ? top : bottom;
+        }
+
+        if (mode === 'upsets') {
+            if (sTop === sBot) {
+                return Math.random() < 0.5 ? top : bottom;
+            }
+            const topIsDog = sTop > sBot;
+            const dog = topIsDog ? top : bottom;
+            const fav = topIsDog ? bottom : top;
+            const gap = Math.abs(sTop - sBot);
+            // Strongly favor underdogs & Cinderellas while keeping 1v16/2v15 plausible
+            let pDog = 0.72;
+            if (gap >= 12) pDog = 0.36;
+            else if (gap >= 8) pDog = 0.58;
+            return Math.random() < pDog ? dog : fav;
+        }
+
+        // Default: 'smart' — realistic NCAA Tournament seed-weighted probabilities
+        let pTop = 0.5;
+        if (sTop !== sBot) {
+            const favSeed = Math.min(sTop, sBot);
+            const dogSeed = Math.max(sTop, sBot);
+            const pairKey = favSeed + '-' + dogSeed;
+            let pFav;
+            if (roundNumber === 1 && R64_FAVORITE_WIN_RATES[pairKey]) {
+                pFav = R64_FAVORITE_WIN_RATES[pairKey];
+            } else {
+                pFav = 1 / (1 + Math.exp(-0.18 * (dogSeed - favSeed)));
+            }
+            pTop = sTop < sBot ? pFav : (1 - pFav);
+        }
+        if (pctTop !== null && pctBot !== null) {
+            const pctBoost = Math.max(-0.06, Math.min(0.06, (pctTop - pctBot) * 0.2));
+            pTop = Math.max(0.02, Math.min(0.98, pTop + pctBoost));
+        }
+        return Math.random() < pTop ? top : bottom;
+    }
+
+    function setAutofillFeedback(text) {
+        const deskEl = document.getElementById('autofill-feedback');
+        const mobEl = document.getElementById('autofill-feedback-mobile');
+        if (deskEl) {
+            deskEl.textContent = text;
+        }
+        if (mobEl) {
+            mobEl.textContent = text;
+            mobEl.classList.toggle('hidden', !text);
+        }
+    }
+
+    function autoFillBracket(mode) {
+        if (!isEditable) return;
+        const emptyOnlyEl = document.getElementById('autofill-empty-only');
+        const emptyOnly = !!(emptyOnlyEl && emptyOnlyEl.checked);
+
+        if (!emptyOnly) {
+            Object.keys(picks).forEach(function(code) { delete picks[code]; });
+        }
+
+        const orderedSlots = Object.values(slots).slice().sort(function(a, b) {
+            if (a.round_number !== b.round_number) return a.round_number - b.round_number;
+            return (a.slot_order || 0) - (b.slot_order || 0);
+        });
+
+        orderedSlots.forEach(function(slot) {
+            const code = slot.slot_code;
+            const top = getTeamForSlotSide(code, 'top');
+            const bottom = getTeamForSlotSide(code, 'bottom');
+            if (!top && !bottom) return;
+
+            if (emptyOnly && picks[code]) {
+                const existingId = picks[code].id;
+                if ((top && top.id === existingId) || (bottom && bottom.id === existingId)) {
+                    return;
+                }
+            }
+
+            const winner = pickWinnerByMode(top, bottom, mode, slot.round_number);
+            if (winner) {
+                picks[code] = winner;
+            }
+        });
+
+        // Mark any newly completed sections so manual edits afterward don't jump tabs unexpectedly
+        sectionOrder.forEach(function(sec) {
+            if (isSectionComplete(sec)) {
+                everCompletedSections.add(sec);
+            }
+        });
+
+        // Suggest a Championship tiebreaker total if enabled and currently blank
+        if (tiebreakerEnabled && tbInputEl && tbInputEl.value.trim() === '') {
+            tbInputEl.value = String(134 + Math.floor(Math.random() * 23));
+        }
+
+        // Suggest a Bonus Team if enabled and currently blank
+        if (bonusTeamEnabled && bonusInputEl && bonusInputEl.value.trim() === '') {
+            const winCounts = {};
+            const teamById = {};
+            Object.values(picks).forEach(function(t) {
+                if (!t) return;
+                winCounts[t.id] = (winCounts[t.id] || 0) + 1;
+                teamById[t.id] = t;
+            });
+            const candidates = Object.keys(winCounts).map(function(id) {
+                const t = teamById[id];
+                const seed = Number(t.seed || 1);
+                return { id: String(t.id), score: seed * winCounts[id] };
+            }).sort(function(a, b) { return b.score - a.score; });
+
+            let chosenBonusId = '';
+            if (mode === 'random') {
+                const opts = Array.from(bonusInputEl.options).filter(function(o) { return o.value !== ''; });
+                if (opts.length) {
+                    chosenBonusId = opts[Math.floor(Math.random() * opts.length)].value;
+                }
+            } else if (candidates.length) {
+                chosenBonusId = candidates[0].id;
+            }
+            if (chosenBonusId) {
+                bonusInputEl.value = chosenBonusId;
+            }
+        }
+
+        renderAll();
+
+        const champ = picks['CHAMP'];
+        const count = Object.keys(picks).length;
+        const label = AUTOFILL_LABELS[mode] || mode;
+        const champText = champ ? (' · Champ: ' + (champ.seed ? '#' + champ.seed + ' ' : '') + champ.name) : '';
+        setAutofillFeedback('Filled ' + count + '/63 (' + label + ')' + champText + ' — remember to Save or Submit!');
+    }
+
+    document.querySelectorAll('[data-autofill-mode]').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            autoFillBracket(btn.getAttribute('data-autofill-mode'));
+        });
+    });
+
+    const clearBtn = document.getElementById('clear-bracket-btn');
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function() {
+            if (!isEditable) return;
+            if (Object.keys(picks).length > 0 && !window.confirm('Clear all picks in this bracket?')) {
+                return;
+            }
+            Object.keys(picks).forEach(function(code) { delete picks[code]; });
+            everCompletedSections.clear();
+            renderAll();
+            setAutofillFeedback('Cleared all picks.');
         });
     }
 
