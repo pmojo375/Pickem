@@ -959,6 +959,8 @@ def build_bracket_display_context(
             "abbreviation": team.abbreviation or team.name[:4].upper(),
             "seed": seed,
             "logo_url": team.logo_url or "",
+            "record_wins": team.record_wins or 0,
+            "record_losses": team.record_losses or 0,
         }
 
     slots_payload: Dict[str, Dict[str, Any]] = {}

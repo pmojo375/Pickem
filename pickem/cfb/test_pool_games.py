@@ -1493,5 +1493,44 @@ class MarchMadnessRulesAndUXTests(TestCase):
         self.assertEqual(settings_resp.status_code, 200)
         self.assertEqual(settings_resp.context["current_league"], cfb_league)
 
+    def test_bracket_autofill_toolbar_visibility_and_team_records_serialization(self):
+        """Auto-Fill toolbar renders all presets + team win/loss records when editable, and hides once locked."""
+        self.t1.record_wins, self.t1.record_losses = 31, 3
+        self.t1.save(update_fields=["record_wins", "record_losses"])
+        self.t5.record_wins, self.t5.record_losses = 24, 9
+        self.t5.save(update_fields=["record_wins", "record_losses"])
+
+        BracketRules.objects.create(pool=self.bracket_pool, league=self.league, season=self.cbb_season)
+        future_tip = timezone.now() + timedelta(days=2)
+        g_r64 = Game.objects.create(
+            season=self.cbb_season, tournament="NCAA", tournament_round="Round of 64",
+            tournament_region="East", home_team=self.t1, away_team=self.t5,
+            home_seed=1, away_seed=16, bracket_slot="E-R64-1", kickoff=future_tip,
+        )
+        build_or_sync_bracket_for_season(self.cbb_season)
+
+        self.client.force_login(self.owner)
+        resp_open = self.client.get(reverse("picks"), {"league_id": self.league.id, "pool_id": self.bracket_pool.id})
+        self.assertEqual(resp_open.status_code, 200)
+        for mode in ("smart", "chalk", "upsets", "random", "record"):
+            self.assertContains(resp_open, f'data-autofill-mode="{mode}"')
+        self.assertContains(resp_open, 'id="autofill-empty-only"')
+        self.assertContains(resp_open, 'id="clear-bracket-btn"')
+
+        payload = json.loads(resp_open.context["bracket_json"])
+        self.assertEqual(payload["E-R64-1"]["top_team"]["record_wins"], 31)
+        self.assertEqual(payload["E-R64-1"]["top_team"]["record_losses"], 3)
+        self.assertEqual(payload["E-R64-1"]["bottom_team"]["record_wins"], 24)
+        self.assertEqual(payload["E-R64-1"]["bottom_team"]["record_losses"], 9)
+
+        # Once tournament locks, auto-fill toolbar must not render
+        g_r64.kickoff = timezone.now() - timedelta(hours=1)
+        g_r64.save(update_fields=["kickoff"])
+        resp_locked = self.client.get(reverse("picks"), {"league_id": self.league.id, "pool_id": self.bracket_pool.id})
+        self.assertEqual(resp_locked.status_code, 200)
+        self.assertNotContains(resp_locked, 'id="autofill-toolbar"')
+        self.assertNotContains(resp_locked, 'data-autofill-mode="smart"')
+
+
 
 
